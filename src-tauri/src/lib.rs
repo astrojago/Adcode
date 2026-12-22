@@ -9,7 +9,6 @@ use tauri::Manager;
 struct StorageStatus {
     primary_root: String,
     storage_base: String,
-    fallback_root: String,
     has_primary_access: bool,
     error: String,
 }
@@ -39,7 +38,13 @@ struct SearchHit {
 }
 
 fn norm(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string()
+    let s = p.to_string_lossy().replace('\\', "/");
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn test_writable(dir: &Path) -> Result<(), String> {
@@ -52,32 +57,32 @@ fn test_writable(dir: &Path) -> Result<(), String> {
 
 #[tauri::command]
 fn check_storage_status(app: tauri::AppHandle) -> Result<StorageStatus, String> {
-    let fallback_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Gagal akses app_data_dir: {e}"))?
-        .join("AdCode");
-    let _ = fs::create_dir_all(&fallback_dir);
-
     let storage_base = PathBuf::from("/storage/emulated/0");
     let primary_dir = if storage_base.exists() {
         storage_base.join("AdCode")
     } else {
-        fallback_dir.clone()
+        app.path()
+            .app_data_dir()
+            .map_err(|e| format!("Gagal akses app_data_dir: {e}"))?
+            .join("AdCode")
+    };
+
+    let base_out = if storage_base.exists() {
+        norm(&storage_base)
+    } else {
+        norm(primary_dir.parent().unwrap_or(&primary_dir))
     };
 
     match test_writable(&primary_dir) {
         Ok(_) => Ok(StorageStatus {
             primary_root: norm(&primary_dir),
-            storage_base: norm(&storage_base),
-            fallback_root: norm(&fallback_dir),
+            storage_base: base_out,
             has_primary_access: true,
             error: String::new(),
         }),
         Err(err) => Ok(StorageStatus {
             primary_root: norm(&primary_dir),
-            storage_base: norm(&storage_base),
-            fallback_root: norm(&fallback_dir),
+            storage_base: base_out,
             has_primary_access: false,
             error: err,
         }),
@@ -88,7 +93,6 @@ fn check_storage_status(app: tauri::AppHandle) -> Result<StorageStatus, String> 
 fn list_directories(path: String) -> Result<Vec<DirEntryInfo>, String> {
     let p = Path::new(&path);
     let mut dirs = Vec::new();
-
     let rd = fs::read_dir(p).map_err(|e| format!("Gagal membaca {}: {e}", path))?;
     for entry in rd.flatten() {
         let ep = entry.path();
@@ -97,16 +101,14 @@ fn list_directories(path: String) -> Result<Vec<DirEntryInfo>, String> {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            if name.is_empty() {
-                continue;
+            if !name.is_empty() {
+                dirs.push(DirEntryInfo {
+                    name,
+                    path: norm(&ep),
+                });
             }
-            dirs.push(DirEntryInfo {
-                name,
-                path: norm(&ep),
-            });
         }
     }
-
     dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Ok(dirs)
 }
@@ -121,31 +123,34 @@ fn create_project_folder(
     if clean.is_empty() || clean.contains("..") {
         return Err("Nama folder proyek tidak valid".into());
     }
+    let base = Path::new(&base_dir);
+    test_writable(base).map_err(|e| {
+        format!("Izin penyimpanan belum aktif untuk {base_dir}. Aktifkan Akses semua file dulu. ({e})")
+    })?;
 
-    let target = Path::new(&base_dir).join(&clean);
+    let target = base.join(&clean);
     fs::create_dir_all(&target).map_err(|e| format!("Gagal membuat folder: {e}"))?;
 
     match template.as_str() {
         "web" => {
             let _ = fs::write(
                 target.join("index.html"),
-                "<!doctype html>\n<html lang=\"id\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <title>Proyek AdCode</title>\n  <link rel=\"stylesheet\" href=\"style.css\" />\n</head>\n<body>\n  <h1>Halo dari AdCode!</h1>\n  <script src=\"app.js\"></script>\n</body>\n</html>\n",
+                "<!doctype html>\n<html lang=\"id\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <title>Proyek AdCode</title>\n  <link rel=\"stylesheet\" href=\"style.css\" />\n</head>\n<body>\n  <h1>Halo dari AdCode</h1>\n  <script src=\"app.js\"></script>\n</body>\n</html>\n",
             );
             let _ = fs::write(
                 target.join("style.css"),
-                "body {\n  font-family: sans-serif;\n  background: #0b1120;\n  color: #38bdf8;\n  padding: 24px;\n}\n",
+                "body {\n  font-family: sans-serif;\n  background: #1f1f1f;\n  color: #e2e8f0;\n  padding: 24px;\n}\n",
             );
             let _ = fs::write(
                 target.join("app.js"),
-                "console.log(\"Proyek Web AdCode siap!\");\n",
+                "console.log(\"Proyek Web AdCode siap\");\n",
             );
         }
         "python" => {
             let _ = fs::write(
                 target.join("main.py"),
-                "def main():\n    print(\"Halo dari AdCode Python!\")\n\nif __name__ == \"__main__\":\n    main()\n",
+                "def main():\n    print(\"Halo dari AdCode Python\")\n\nif __name__ == \"__main__\":\n    main()\n",
             );
-            let _ = fs::write(target.join("README.md"), "# Proyek Python AdCode\n");
         }
         "rust" => {
             let src = target.join("src");
@@ -159,13 +164,13 @@ fn create_project_folder(
             );
             let _ = fs::write(
                 src.join("main.rs"),
-                "fn main() {\n    println!(\"Halo dari AdCode Rust!\");\n}\n",
+                "fn main() {\n    println!(\"Halo dari AdCode Rust\");\n}\n",
             );
         }
         "cpp" => {
             let _ = fs::write(
                 target.join("main.cpp"),
-                "#include <iostream>\n\nint main() {\n    std::cout << \"Halo dari AdCode C++!\" << std::endl;\n    return 0;\n}\n",
+                "#include <iostream>\n\nint main() {\n    std::cout << \"Halo dari AdCode C++\" << std::endl;\n    return 0;\n}\n",
             );
         }
         _ => {}
@@ -181,14 +186,16 @@ fn list_files(root: String) -> Result<Vec<FileEntry>, String> {
         return Err(format!("Folder tidak ditemukan: {root}"));
     }
     let mut entries = Vec::new();
-
     let walker = WalkBuilder::new(root_path)
         .hidden(false)
         .git_ignore(false)
         .max_depth(Some(8))
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
-            name != ".git" && name != "node_modules" && name != "target" && name != ".adcode_write_probe"
+            name != ".git"
+                && name != "node_modules"
+                && name != "target"
+                && name != ".adcode_write_probe"
         })
         .build();
 
@@ -206,14 +213,12 @@ fn list_files(root: String) -> Result<Vec<FileEntry>, String> {
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/");
-
         entries.push(FileEntry {
             name,
             path: norm(path),
             rel_path,
             is_dir: path.is_dir(),
         });
-
         if entries.len() >= 2000 {
             break;
         }
@@ -224,13 +229,12 @@ fn list_files(root: String) -> Result<Vec<FileEntry>, String> {
         (false, true) => Ordering::Greater,
         _ => a.rel_path.to_lowercase().cmp(&b.rel_path.to_lowercase()),
     });
-
     Ok(entries)
 }
 
 #[tauri::command]
 fn read_file(path: String) -> Result<String, String> {
-    fs::read_to_string(&path).map_err(|e| format!("Gagal membaca file (mungkin file biner): {e}"))
+    fs::read_to_string(&path).map_err(|e| format!("Gagal membaca file: {e}"))
 }
 
 #[tauri::command]
@@ -265,7 +269,11 @@ fn create_dir(path: String) -> Result<String, String> {
 #[tauri::command]
 fn delete_entry(path: String) -> Result<(), String> {
     let clean = path.trim_end_matches('/');
-    if clean.is_empty() || clean == "/" || clean == "/storage/emulated/0" {
+    if clean.is_empty()
+        || clean == "/"
+        || clean == "/storage/emulated/0"
+        || clean == "/storage/emulated/0/AdCode"
+    {
         return Err("Folder sistem utama tidak boleh dihapus".into());
     }
     let p = Path::new(clean);
@@ -303,14 +311,12 @@ fn search_in_workspace(
     if q.is_empty() {
         return Ok(Vec::new());
     }
-
     let root_path = Path::new(&root);
     let search_root = if scope_rel.trim().is_empty() {
         root_path.to_path_buf()
     } else {
         root_path.join(scope_rel.trim().trim_start_matches('/'))
     };
-
     if !search_root.exists() {
         return Err("Folder cakupan pencarian tidak ditemukan".into());
     }
@@ -318,14 +324,16 @@ fn search_in_workspace(
     let want_name = mode == "filename" || mode == "both";
     let want_content = mode == "content" || mode == "both";
     let mut hits = Vec::new();
-
     let walker = WalkBuilder::new(&search_root)
         .hidden(false)
         .git_ignore(false)
         .max_depth(Some(8))
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
-            name != ".git" && name != "node_modules" && name != "target" && name != ".adcode_write_probe"
+            name != ".git"
+                && name != "node_modules"
+                && name != "target"
+                && name != ".adcode_write_probe"
         })
         .build();
 
@@ -382,7 +390,6 @@ fn search_in_workspace(
             }
         }
     }
-
     Ok(hits)
 }
 
