@@ -116,6 +116,7 @@ let gitStatusMap = new Map(); // rel_path -> "M" | "U"
 let gitRemoteTreeMap = new Map(); // rel_path -> { sha, size }
 let gitLastCommitSha = "";
 let gitLastTreeSha = "";
+let gitIsEmptyRepo = false;
 let gitBusy = false;
 
 let searchMode = "both";
@@ -868,6 +869,7 @@ function loadGitConfigForWorkspace(wsPath) {
   gitRemoteTreeMap = new Map();
   gitLastCommitSha = "";
   gitLastTreeSha = "";
+  gitIsEmptyRepo = false;
   renderGitUI();
 }
 
@@ -940,6 +942,10 @@ function cleanRepoSlug(repo) {
     .replace(/^\/+|\/+$/g, "");
 }
 
+function encodeRepoPath(relPath) {
+  return String(relPath || "").split("/").map(encodeURIComponent).join("/");
+}
+
 async function scanGitStatus() {
   if (!workspaceRoot) return;
   const repo = cleanRepoSlug(gitConfig.repo);
@@ -953,19 +959,34 @@ async function scanGitStatus() {
   setGitStatusMsg("Memindai status file terhadap GitHub...");
   try {
     const branch = gitConfig.branch || "main";
-    const refData = await ghFetch(`/repos/${repo}/git/ref/heads/${encodeURIComponent(branch)}`);
-    gitLastCommitSha = refData.object.sha;
-    const commitData = await ghFetch(`/repos/${repo}/git/commits/${gitLastCommitSha}`);
-    gitLastTreeSha = commitData.tree.sha;
-    const treeData = await ghFetch(`/repos/${repo}/git/trees/${gitLastTreeSha}?recursive=1`);
+    let isEmpty = false;
+    try {
+      const refData = await ghFetch(`/repos/${repo}/git/ref/heads/${encodeURIComponent(branch)}`);
+      gitLastCommitSha = refData.object.sha;
+      const commitData = await ghFetch(`/repos/${repo}/git/commits/${gitLastCommitSha}`);
+      gitLastTreeSha = commitData.tree.sha;
+      const treeData = await ghFetch(`/repos/${repo}/git/trees/${gitLastTreeSha}?recursive=1`);
 
-    gitRemoteTreeMap = new Map();
-    if (treeData && Array.isArray(treeData.tree)) {
-      treeData.tree.forEach((item) => {
-        if (item.type === "blob") {
-          gitRemoteTreeMap.set(item.path, { sha: item.sha, size: item.size || 0 });
-        }
-      });
+      gitRemoteTreeMap = new Map();
+      if (treeData && Array.isArray(treeData.tree)) {
+        treeData.tree.forEach((item) => {
+          if (item.type === "blob") {
+            gitRemoteTreeMap.set(item.path, { sha: item.sha, size: item.size || 0 });
+          }
+        });
+      }
+      gitIsEmptyRepo = false;
+    } catch (refErr) {
+      const msgLower = String(refErr.message || "").toLowerCase();
+      if (msgLower.includes("409") || msgLower.includes("empty")) {
+        isEmpty = true;
+        gitIsEmptyRepo = true;
+        gitLastCommitSha = "";
+        gitLastTreeSha = "";
+        gitRemoteTreeMap = new Map();
+      } else {
+        throw refErr;
+      }
     }
 
     const localBlobs = await invoke("compute_git_blobs", { root: workspaceRoot });
@@ -982,11 +1003,15 @@ async function scanGitStatus() {
       }
     });
     gitChanges.sort((a, b) => a.rel_path.localeCompare(b.rel_path));
-    setGitStatusMsg(
-      gitChanges.length
-        ? `${gitChanges.length} file berubah/baru dibanding ${repo}@${branch}.`
-        : `Sinkron dengan ${repo}@${branch}.`
-    );
+    if (isEmpty) {
+      setGitStatusMsg(`Repo GitHub masih kosong (${gitChanges.length} file siap initial push).`);
+    } else {
+      setGitStatusMsg(
+        gitChanges.length
+          ? `${gitChanges.length} file berubah/baru dibanding ${repo}@${branch}.`
+          : `Sinkron dengan ${repo}@${branch}.`
+      );
+    }
     renderGitUI();
     renderTree();
   } catch (err) {
@@ -1024,7 +1049,7 @@ async function pushGitChanges() {
   if (gitBusy) return;
 
   await saveAllDirtyTabs();
-  if (!gitLastCommitSha || !gitChanges.length) {
+  if ((!gitLastCommitSha && !gitIsEmptyRepo) || !gitChanges.length) {
     await scanGitStatus();
   }
   if (!gitChanges.length) {
@@ -1034,55 +1059,75 @@ async function pushGitChanges() {
 
   gitBusy = true;
   try {
-    const treeEntries = [];
-    for (let i = 0; i < gitChanges.length; i++) {
-      const ch = gitChanges[i];
-      setGitStatusMsg(`Upload ${i + 1}/${gitChanges.length}: ${ch.rel_path}`);
-      const b64 = await invoke("read_file_base64", { path: joinPath(workspaceRoot, ch.rel_path) });
-      const blob = await ghFetch(`/repos/${repo}/git/blobs`, {
-        method: "POST",
+    const pushedCount = gitChanges.length;
+    let remaining = [...gitChanges];
+
+    if (gitIsEmptyRepo) {
+      const first = remaining.shift();
+      setGitStatusMsg(`Inisialisasi repo (1/${pushedCount}): ${first.rel_path}`);
+      const firstB64 = await invoke("read_file_base64", { path: joinPath(workspaceRoot, first.rel_path) });
+      const initRes = await ghFetch(`/repos/${repo}/contents/${encodeRepoPath(first.rel_path)}`, {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: b64, encoding: "base64" }),
+        body: JSON.stringify({ message: msg, content: firstB64, branch }),
       });
-      treeEntries.push({
-        path: ch.rel_path,
-        mode: "100644",
-        type: "blob",
-        sha: blob.sha,
-      });
+      gitLastCommitSha = initRes.commit.sha;
+      const commitData = await ghFetch(`/repos/${repo}/git/commits/${gitLastCommitSha}`);
+      gitLastTreeSha = commitData.tree.sha;
+      gitIsEmptyRepo = false;
     }
 
-    setGitStatusMsg("Membuat commit di GitHub...");
-    const newTree = await ghFetch(`/repos/${repo}/git/trees`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ base_tree: gitLastTreeSha, tree: treeEntries }),
-    });
-    const newCommit = await ghFetch(`/repos/${repo}/git/commits`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: msg,
-        tree: newTree.sha,
-        parents: [gitLastCommitSha],
-      }),
-    });
-    await ghFetch(`/repos/${repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sha: newCommit.sha }),
-    });
+    if (remaining.length > 0) {
+      const treeEntries = [];
+      for (let i = 0; i < remaining.length; i++) {
+        const ch = remaining[i];
+        const step = pushedCount - remaining.length + i + 1;
+        setGitStatusMsg(`Upload ${step}/${pushedCount}: ${ch.rel_path}`);
+        const b64 = await invoke("read_file_base64", { path: joinPath(workspaceRoot, ch.rel_path) });
+        const blob = await ghFetch(`/repos/${repo}/git/blobs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: b64, encoding: "base64" }),
+        });
+        treeEntries.push({
+          path: ch.rel_path,
+          mode: "100644",
+          type: "blob",
+          sha: blob.sha,
+        });
+      }
 
-    gitLastCommitSha = newCommit.sha;
-    gitLastTreeSha = newTree.sha;
+      setGitStatusMsg("Membuat commit di GitHub...");
+      const newTree = await ghFetch(`/repos/${repo}/git/trees`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ base_tree: gitLastTreeSha, tree: treeEntries }),
+      });
+      const newCommit = await ghFetch(`/repos/${repo}/git/commits`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: msg,
+          tree: newTree.sha,
+          parents: [gitLastCommitSha],
+        }),
+      });
+      await ghFetch(`/repos/${repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sha: newCommit.sha }),
+      });
+      gitLastCommitSha = newCommit.sha;
+      gitLastTreeSha = newTree.sha;
+    }
+
     document.getElementById("git-commit-msg").value = "";
-    const pushedCount = gitChanges.length;
     gitChanges = [];
     gitStatusMap = new Map();
     renderGitUI();
     renderTree();
-    setGitStatusMsg(`Push sukses (${pushedCount} file) · ${newCommit.sha.slice(0, 7)}`);
-    logPanel(`Git push sukses: ${repo}@${branch} (${newCommit.sha.slice(0, 7)})`);
+    setGitStatusMsg(`Push sukses (${pushedCount} file) · ${gitLastCommitSha.slice(0, 7)}`);
+    logPanel(`Git push sukses: ${repo}@${branch} (${gitLastCommitSha.slice(0, 7)})`);
     showToast("Commit & Push berhasil!");
   } catch (err) {
     setGitStatusMsg(`Gagal push: ${err.message}`);
