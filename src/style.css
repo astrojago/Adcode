@@ -1791,3 +1791,11 @@ svg {
 .hidden {
   display: none !important;
 }
+
+/* Desktop / Linux adjustments */
+[data-platform="linux"] #accessory-bar,
+[data-platform="desktop"] #accessory-bar,
+[data-platform="linux"] #btn-term-mode-termux,
+[data-platform="linux"] #btn-termux-setup {
+  display: none;
+}

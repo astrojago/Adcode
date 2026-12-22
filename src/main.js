@@ -66,6 +66,7 @@ const defaultSettings = {
   wordWrap: false,
   autoSave: false,
   lint: true,
+  strictLint: false,
 };
 
 let settings = { ...defaultSettings };
@@ -95,6 +96,9 @@ let bridgeOnline = null; // null | true | false
 let storageStatus = {
   primary_root: "/storage/emulated/0/AdCode",
   storage_base: "/storage/emulated/0",
+  downloads_dir: "/storage/emulated/0/Download",
+  documents_dir: "/storage/emulated/0/Documents",
+  platform: "android",
   has_primary_access: false,
   error: "",
 };
@@ -274,22 +278,23 @@ function applySettingsToUI() {
   document.getElementById("set-word-wrap").checked = !!settings.wordWrap;
   document.getElementById("set-auto-save").checked = !!settings.autoSave;
   document.getElementById("set-lint").checked = !!settings.lint;
+  document.getElementById("set-strict-lint").checked = !!settings.strictLint;
   document.getElementById("btn-wrap-toggle").textContent = settings.wordWrap ? "Wrap: On" : "Wrap";
 }
 
-function makeSyntaxLinter(filename) {
+function makeSyntaxLinter(filePath, filename) {
   return createSyntaxLinter(
     () => filename,
     () => !!settings.lint,
     (diags) => {
-      if (!activePath || !tabs.has(activePath)) return;
+      if (!activePath || activePath !== filePath || !tabs.has(activePath)) return;
       const tab = tabs.get(activePath);
-      if (tab.name !== filename) return;
       tab.diagnostics = diags;
       renderTabs();
       renderTree();
       renderProblemsUI();
-    }
+    },
+    () => !!settings.strictLint
   );
 }
 
@@ -314,7 +319,7 @@ function reconfigureEditorSettings() {
       themeComp.reconfigure(getThemeExt()),
       wrapComp.reconfigure(getWrapExt()),
       tabComp.reconfigure(getTabSizeExt()),
-      lintComp.reconfigure(activeTab ? makeSyntaxLinter(activeTab.name) : []),
+      lintComp.reconfigure(activeTab ? makeSyntaxLinter(activeTab.path, activeTab.name) : []),
     ],
   });
   if (!settings.lint) {
@@ -395,13 +400,26 @@ async function refreshStorageStatus() {
       termCwd = storageStatus.primary_root;
       updateTermUI();
     }
+    const plat = storageStatus.platform || "android";
+    document.documentElement.setAttribute("data-platform", plat);
+    const rootLbl = document.getElementById("welcome-root-label");
+    if (rootLbl) rootLbl.textContent = `Workspace root: ${storageStatus.primary_root}`;
+    if (plat !== "android") {
+      termMode = "local";
+      localStorage.setItem(TERM_MODE_KEY, termMode);
+      const localBtn = document.getElementById("btn-term-mode-local");
+      if (localBtn) localBtn.textContent = "Linux Shell";
+      updateTermUI();
+    }
     const banner = document.getElementById("storage-banner");
     const txt = document.getElementById("storage-text");
     if (storageStatus.has_primary_access) {
       banner.classList.add("hidden");
     } else {
       banner.classList.remove("hidden");
-      txt.textContent = `Izin Akses semua file belum aktif untuk ${storageStatus.primary_root}. Aktifkan di Pengaturan HP > Aplikasi > AdCode > Izin.`;
+      txt.textContent = plat === "android"
+        ? `Izin Akses semua file belum aktif untuk ${storageStatus.primary_root}. Aktifkan di Pengaturan HP > Aplikasi > AdCode > Izin.`
+        : `Tidak bisa menulis ke ${storageStatus.primary_root}. Cek izin folder di sistem Linux kamu.`;
     }
   } catch (err) {
     logPanel(`Error cek penyimpanan: ${err}`);
@@ -830,7 +848,7 @@ async function runActiveFile() {
   if (!cmd) return showToast(`File .${ext} tidak bisa dijalankan langsung`);
   if (tab.dirty) await saveActiveFile(true);
 
-  if (termMode === "local" && ext !== "sh" && ext !== "bash") {
+  if (storageStatus.platform === "android" && termMode === "local" && ext !== "sh" && ext !== "bash") {
     await checkTermuxBridgeSilent();
     if (bridgeOnline) {
       termMode = "termux";
@@ -1169,7 +1187,7 @@ async function pullFromGitHub() {
           await invoke("write_file_base64", { path: full, contentB64: blob.content || "" });
           if (tabs.has(full)) {
             const fresh = await invoke("read_file", { path: full });
-            const st = makeEditorState(fresh, baseName(full));
+            const st = makeEditorState(fresh, baseName(full), full);
             tabs.get(full).savedContent = fresh;
             tabs.get(full).dirty = false;
             tabs.get(full).state = st;
@@ -1201,7 +1219,7 @@ function openGitConfigModal() {
 }
 
 /* Editor State */
-function makeEditorState(content, filename) {
+function makeEditorState(content, filename, filePath = "") {
   const lang = detectLanguage(filename);
   return EditorState.create({
     doc: content,
@@ -1220,7 +1238,7 @@ function makeEditorState(content, filename) {
       themeComp.of(getThemeExt()),
       wrapComp.of(getWrapExt()),
       tabComp.of(getTabSizeExt()),
-      lintComp.of(makeSyntaxLinter(filename)),
+      lintComp.of(makeSyntaxLinter(filePath, filename)),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && activePath) {
           const tab = tabs.get(activePath);
@@ -1562,7 +1580,7 @@ async function openFile(path, name, silentSwitch = false) {
   }
   try {
     const content = await invoke("read_file", { path: p });
-    const state = makeEditorState(content, name);
+    const state = makeEditorState(content, name, p);
     tabs.set(p, { name, path: p, savedContent: content, dirty: false, state, diagnostics: [] });
     switchTab(p);
     saveOpenTabsState();
@@ -1590,7 +1608,7 @@ function switchTab(path) {
       themeComp.reconfigure(getThemeExt()),
       wrapComp.reconfigure(getWrapExt()),
       tabComp.reconfigure(getTabSizeExt()),
-      lintComp.reconfigure(makeSyntaxLinter(tab.name)),
+      lintComp.reconfigure(makeSyntaxLinter(tab.path, tab.name)),
     ],
   });
   document.getElementById("status-lang").textContent = detectLanguage(tab.name).label;
@@ -1667,7 +1685,7 @@ function expandParents(fullPath) {
 /* Export & Import ZIP */
 function openExportZipModal() {
   if (!workspaceRoot) return;
-  const downloadDir = `${storageStatus.storage_base}/Download`;
+  const downloadDir = storageStatus.downloads_dir || `${storageStatus.storage_base}/Download`;
   const defaultZip = `${baseName(workspaceRoot)}.zip`;
   openEntryModal({
     title: "Export ZIP Proyek",
@@ -2074,8 +2092,8 @@ function renderBrowserShortcuts() {
   const list = [
     { label: "AdCode", path: storageStatus.primary_root },
     { label: "Storage", path: storageStatus.storage_base },
-    { label: "Download", path: `${storageStatus.storage_base}/Download` },
-    { label: "Documents", path: `${storageStatus.storage_base}/Documents` },
+    { label: "Download", path: storageStatus.downloads_dir || `${storageStatus.storage_base}/Download` },
+    { label: "Documents", path: storageStatus.documents_dir || `${storageStatus.storage_base}/Documents` },
   ];
   list.forEach((s) => {
     const b = document.createElement("button");
@@ -2152,7 +2170,7 @@ function openFolderBrowser(purpose) {
   renderBrowserShortcuts();
   const start =
     purpose === "pick_zip"
-      ? `${storageStatus.storage_base}/Download`
+      ? (storageStatus.downloads_dir || `${storageStatus.storage_base}/Download`)
       : purpose === "pick_base"
       ? projectBaseDir || storageStatus.primary_root
       : storageStatus.primary_root;
@@ -2279,7 +2297,25 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeTopOverlay();
+    if (e.key === "Escape") return closeTopOverlay();
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const k = e.key.toLowerCase();
+    if (k === "p" && e.shiftKey) {
+      e.preventDefault();
+      document.getElementById("btn-palette").click();
+    } else if (k === "p" && !e.shiftKey) {
+      e.preventDefault();
+      document.getElementById("btn-quick-open").click();
+    } else if (k === "f" && e.shiftKey) {
+      e.preventDefault();
+      openSearchModal("");
+    } else if (k === "b" && !e.shiftKey) {
+      e.preventDefault();
+      toggleDrawer();
+    } else if (e.key === "`") {
+      e.preventDefault();
+      toggleBottomPanelTab("terminal");
+    }
   });
 
   // Topbar
@@ -2621,6 +2657,7 @@ function bindEvents() {
   document.getElementById("set-word-wrap").onchange = (e) => { settings.wordWrap = e.target.checked; saveSettings(); reconfigureEditorSettings(); };
   document.getElementById("set-auto-save").onchange = (e) => { settings.autoSave = e.target.checked; saveSettings(); };
   document.getElementById("set-lint").onchange = (e) => { settings.lint = e.target.checked; saveSettings(); reconfigureEditorSettings(); };
+  document.getElementById("set-strict-lint").onchange = (e) => { settings.strictLint = e.target.checked; saveSettings(); reconfigureEditorSettings(); };
 
   // HTML Preview
   document.getElementById("btn-close-preview").onclick = () => closeModal("preview-modal");
@@ -2649,8 +2686,12 @@ async function init() {
   bindEvents();
   await refreshStorageStatus();
   updateTermUI();
-  appendTermMeta("AdCode Terminal siap. Mode Local jalan offline; pilih Termux + Bridge untuk python3/node/cargo/git.", "meta");
-  checkTermuxBridgeSilent();
+  if (storageStatus.platform === "android") {
+    appendTermMeta("AdCode Terminal siap. Mode Local jalan offline; pilih Termux + Bridge untuk python3/node/cargo/git.", "meta");
+    checkTermuxBridgeSilent();
+  } else {
+    appendTermMeta("AdCode Linux Shell siap. python3/node/cargo/gcc/git langsung jalan lokal.", "meta");
+  }
   showWelcomeView();
 }
 

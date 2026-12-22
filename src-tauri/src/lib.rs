@@ -26,6 +26,9 @@ struct ShellState {
 struct StorageStatus {
     primary_root: String,
     storage_base: String,
+    downloads_dir: String,
+    documents_dir: String,
+    platform: String,
     has_primary_access: bool,
     error: String,
 }
@@ -347,31 +350,59 @@ fn bridge_http_request(
 
 #[tauri::command]
 fn check_storage_status(app: tauri::AppHandle) -> Result<StorageStatus, String> {
-    let storage_base = PathBuf::from("/storage/emulated/0");
-    let primary_dir = if storage_base.exists() {
-        storage_base.join("AdCode")
-    } else {
-        app.path()
-            .app_data_dir()
-            .map_err(|e| format!("Gagal akses app_data_dir: {e}"))?
-            .join("AdCode")
-    };
-    let base_out = if storage_base.exists() {
-        norm(&storage_base)
-    } else {
-        norm(primary_dir.parent().unwrap_or(&primary_dir))
-    };
+    let android_base = PathBuf::from("/storage/emulated/0");
+    let (storage_base, primary_dir, downloads_dir, documents_dir, platform) =
+        if cfg!(target_os = "android") || android_base.exists() {
+            (
+                android_base.clone(),
+                android_base.join("AdCode"),
+                android_base.join("Download"),
+                android_base.join("Documents"),
+                "android",
+            )
+        } else if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            let plat = if cfg!(target_os = "linux") {
+                "linux"
+            } else {
+                std::env::consts::OS
+            };
+            (
+                home.clone(),
+                home.join("AdCode"),
+                home.join("Downloads"),
+                home.join("Documents"),
+                plat,
+            )
+        } else {
+            let fallback = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("Gagal akses app_data_dir: {e}"))?;
+            (
+                fallback.clone(),
+                fallback.join("AdCode"),
+                fallback.join("Downloads"),
+                fallback.join("Documents"),
+                std::env::consts::OS,
+            )
+        };
 
     match test_writable(&primary_dir) {
         Ok(_) => Ok(StorageStatus {
             primary_root: norm(&primary_dir),
-            storage_base: base_out,
+            storage_base: norm(&storage_base),
+            downloads_dir: norm(&downloads_dir),
+            documents_dir: norm(&documents_dir),
+            platform: platform.to_string(),
             has_primary_access: true,
             error: String::new(),
         }),
         Err(err) => Ok(StorageStatus {
             primary_root: norm(&primary_dir),
-            storage_base: base_out,
+            storage_base: norm(&storage_base),
+            downloads_dir: norm(&downloads_dir),
+            documents_dir: norm(&documents_dir),
+            platform: platform.to_string(),
             has_primary_access: false,
             error: err,
         }),
@@ -601,10 +632,18 @@ fn create_dir(path: String) -> Result<String, String> {
 #[tauri::command]
 fn delete_entry(path: String) -> Result<(), String> {
     let clean = path.trim_end_matches('/');
+    let home_str = std::env::var("HOME").unwrap_or_default();
+    let home_clean = home_str.trim_end_matches('/');
+    let home_adcode = if !home_clean.is_empty() {
+        format!("{home_clean}/AdCode")
+    } else {
+        String::new()
+    };
     if matches!(
         clean,
         "" | "/" | "/storage/emulated/0" | "/storage/emulated/0/AdCode"
-    ) {
+    ) || (!home_clean.is_empty() && (clean == home_clean || clean == home_adcode))
+    {
         return Err("Folder sistem utama tidak boleh dihapus".into());
     }
     let p = Path::new(clean);
@@ -735,13 +774,24 @@ async fn run_local_shell(
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<ShellResult, String> {
         let shell_bin = if Path::new("/system/bin/sh").exists() {
             "/system/bin/sh"
+        } else if Path::new("/bin/bash").exists() {
+            "/bin/bash"
         } else {
-            "sh"
+            "/bin/sh"
         };
+        let home_adcode = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("AdCode"));
         let start_cwd = if Path::new(&cwd).is_dir() {
             cwd.clone()
         } else if Path::new("/storage/emulated/0/AdCode").is_dir() {
             "/storage/emulated/0/AdCode".to_string()
+        } else if let Some(ref p) = home_adcode {
+            if p.is_dir() {
+                norm(p)
+            } else if let Some(h) = p.parent() {
+                norm(h)
+            } else {
+                "/".to_string()
+            }
         } else {
             "/".to_string()
         };
