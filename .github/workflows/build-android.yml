@@ -1,0 +1,254 @@
+name: Build AdCode Android APK
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Rust & Android ARM64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri"
+
+      - name: Configure Android SDK & NDK
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK" >> $GITHUB_ENV
+          NDK_DIR=$(ls -d "$SDK/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.3.11579264"
+            NDK_DIR="$SDK/ndk/26.3.11579264"
+          fi
+          echo "NDK_HOME=$NDK_DIR" >> $GITHUB_ENV
+          echo "NDK aktif: $NDK_DIR"
+
+      - name: Install npm dependencies
+        run: npm install
+
+      - name: Generate AdCode app icons
+        run: |
+          python3 - <<'EOF'
+          import struct, zlib, math
+
+          s = 512
+          buf = bytearray(s * s * 4)
+
+          def set_px(x, y, r, g, b, a=255):
+              if 0 <= x < s and 0 <= y < s:
+                  i = (y * s + x) * 4
+                  buf[i] = r
+                  buf[i + 1] = g
+                  buf[i + 2] = b
+                  buf[i + 3] = a
+
+          def blend_px(x, y, r, g, b, alpha):
+              if 0 <= x < s and 0 <= y < s:
+                  i = (y * s + x) * 4
+                  a = max(0.0, min(1.0, alpha))
+                  buf[i] = int(buf[i] * (1 - a) + r * a)
+                  buf[i + 1] = int(buf[i + 1] * (1 - a) + g * a)
+                  buf[i + 2] = int(buf[i + 2] * (1 - a) + b * a)
+                  buf[i + 3] = 255
+
+          for y in range(s):
+              t = y / (s - 1)
+              r = int(11 + (17 - 11) * t)
+              g = int(17 + (32 - 17) * t)
+              b = int(32 + (58 - 32) * t)
+              for x in range(s):
+                  set_px(x, y, r, g, b, 255)
+
+          def dist_seg(px, py, x1, y1, x2, y2):
+              dx, dy = x2 - x1, y2 - y1
+              l2 = dx * dx + dy * dy
+              t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+              return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+          segs = [
+              (178, 198, 118, 256),
+              (118, 256, 178, 314),
+              (282, 166, 230, 346),
+              (334, 198, 394, 256),
+              (394, 256, 334, 314),
+          ]
+
+          for y in range(96, s - 96):
+              for x in range(96, s - 96):
+                  d = min(dist_seg(x, y, *seg) for seg in segs)
+                  if d < 18:
+                      blend_px(x, y, 56, 189, 248, 1.0)
+                  elif d < 20:
+                      blend_px(x, y, 56, 189, 248, (20 - d) / 2.0)
+
+          raw = bytearray()
+          stride = s * 4
+          for y in range(s):
+              raw.append(0)
+              raw.extend(buf[y * stride:(y + 1) * stride])
+
+          def chunk(t, d):
+              return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+          png = (
+              b"\x89PNG\r\n\x1a\n"
+              + chunk(b"IHDR", struct.pack(">IIBBBBB", s, s, 8, 6, 0, 0, 0))
+              + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+              + chunk(b"IEND", b"")
+          )
+          open("src-tauri/app-icon.png", "wb").write(png)
+          EOF
+          npx tauri icon src-tauri/app-icon.png
+
+      - name: Initialize Tauri Android project
+        run: |
+          if [ ! -d "src-tauri/gen/android" ]; then
+            npx tauri android init --ci
+          fi
+
+      - name: Patch AndroidManifest & MainActivity for Storage Access and Keyboard
+        run: |
+          python3 - <<'EOF'
+          import glob, re
+
+          manifest_path = "src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              xml = f.read()
+
+          perms = [
+              ("android.permission.READ_EXTERNAL_STORAGE", '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'),
+              ("android.permission.WRITE_EXTERNAL_STORAGE", '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />'),
+              ("android.permission.MANAGE_EXTERNAL_STORAGE", '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />'),
+          ]
+          missing = [tag for name, tag in perms if not re.search(rf'android:name="{re.escape(name)}"', xml)]
+          if missing:
+              inject = "\n    ".join(missing)
+              xml = re.sub(r"<application\b", f"    {inject}\n\n    <application", xml, count=1)
+
+          if "android:requestLegacyExternalStorage" not in xml:
+              xml = re.sub(r"<application\b", '<application android:requestLegacyExternalStorage="true"', xml, count=1)
+
+          if "android:windowSoftInputMode" in xml:
+              xml = re.sub(r'android:windowSoftInputMode="[^"]*"', 'android:windowSoftInputMode="adjustResize"', xml)
+          else:
+              xml = re.sub(r"<activity\b", '<activity android:windowSoftInputMode="adjustResize"', xml, count=1)
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(xml)
+
+          print("=== Patched AndroidManifest.xml ===")
+          print(xml)
+
+          kt_files = glob.glob("src-tauri/gen/android/app/src/main/java/**/MainActivity.kt", recursive=True)
+          if not kt_files:
+              raise SystemExit("MainActivity.kt tidak ditemukan!")
+
+          kt_path = kt_files[0]
+          with open(kt_path, "r", encoding="utf-8") as f:
+              kt = f.read()
+
+          pkg_match = re.search(r"^package\s+([A-Za-z0-9_.]+)", kt, re.MULTILINE)
+          pkg = pkg_match.group(1) if pkg_match else "com.adcode.mobile"
+          use_edge = "enableEdgeToEdge" in kt
+
+          edge_import = "import androidx.activity.enableEdgeToEdge\n" if use_edge else ""
+          edge_call = "        enableEdgeToEdge()\n" if use_edge else ""
+
+          new_kt = f"""package {pkg}
+
+          import android.Manifest
+          import android.app.AlertDialog
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Environment
+          import android.provider.Settings
+          {edge_import}
+          class MainActivity : TauriActivity() {{
+              override fun onCreate(savedInstanceState: Bundle?) {{
+          {edge_call}        super.onCreate(savedInstanceState)
+                  requestAdCodeStorageAccess()
+              }}
+
+              private fun requestAdCodeStorageAccess() {{
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {{
+                      if (!Environment.isExternalStorageManager()) {{
+                          AlertDialog.Builder(this)
+                              .setTitle("Izin Penyimpanan AdCode")
+                              .setMessage("Aktifkan \\"Akses semua file\\" agar proyek dan file kode di /storage/emulated/0/AdCode bisa disimpan serta dibuka langsung lewat MT Manager.")
+                              .setPositiveButton("Buka Pengaturan") {{ _, _ ->
+                                  try {{
+                                      val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+                                      intent.data = Uri.parse("package:$packageName")
+                                      startActivity(intent)
+                                  }} catch (e: Exception) {{
+                                      val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                      startActivity(intent)
+                                  }}
+                              }}
+                              .setNegativeButton("Nanti", null)
+                              .show()
+                      }}
+                  }} else {{
+                      if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {{
+                          requestPermissions(
+                              arrayOf(
+                                  Manifest.permission.READ_EXTERNAL_STORAGE,
+                                  Manifest.permission.WRITE_EXTERNAL_STORAGE
+                              ),
+                              1001
+                          )
+                      }}
+                  }}
+              }}
+          }}
+          """
+          # Hapus indentasi YAML berlebih dari baris baru f-string
+          lines = []
+          for line in new_kt.splitlines():
+              lines.append(line[10:] if line.startswith("          ") else line)
+          final_kt = "\n".join(lines).lstrip() + "\n"
+
+          with open(kt_path, "w", encoding="utf-8") as f:
+              f.write(final_kt)
+
+          print("=== Patched MainActivity.kt ===")
+          print(final_kt)
+          EOF
+
+      - name: Build Debug APK (ARM64)
+        run: npx tauri android build --debug --apk --target aarch64
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adcode-debug-apk
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error

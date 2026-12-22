@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="id" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>AdCode</title>
+  </head>
+  <body>
+    <div id="app">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-explorer" class="icon-btn" aria-label="Explorer" title="Explorer">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          </button>
+          <div class="brand-wrap">
+            <span class="brand-mark">&lt;/&gt;</span>
+            <span class="brand">AdCode</span>
+          </div>
+          <span id="header-folder-pill" class="folder-pill hidden"></span>
+        </div>
+        <div class="topbar-right">
+          <button id="btn-search" class="icon-btn" aria-label="Cari" title="Cari File atau Kode">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          </button>
+          <button id="btn-palette" class="icon-btn" aria-label="Command Palette" title="Command Palette">
+            <svg viewBox="0 0 24 24"><path d="M4 7l5 5-5 5M12 17h8"/></svg>
+          </button>
+          <button id="btn-save" class="save-btn hidden" title="Simpan File">
+            <svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v6h8V4M8 20v-6h8v6"/></svg>
+            <span>Save</span>
+          </button>
+          <button id="btn-theme" class="icon-btn" aria-label="Ganti Tema" title="Ganti Tema">
+            <svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 019.5 4a8.5 8.5 0 1010.5 10.5z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Welcome View (VS Code style) -->
+      <section id="welcome-view" class="welcome-view">
+        <div class="welcome-inner">
+          <div class="welcome-hero">
+            <div class="welcome-logo">&lt;/&gt;</div>
+            <div>
+              <h1>AdCode <span class="ver-badge">v0.2</span></h1>
+              <p class="welcome-sub">Editor kode mobile dengan penyimpanan langsung ke folder HP.</p>
+            </div>
+          </div>
+
+          <div id="storage-banner" class="storage-banner checking">
+            <div class="storage-dot"></div>
+            <div class="storage-copy">
+              <strong id="storage-title">Memeriksa izin penyimpanan...</strong>
+              <span id="storage-desc">Mengecek akses /storage/emulated/0/AdCode</span>
+            </div>
+            <button id="btn-recheck-storage" class="chip-btn">Cek Ulang</button>
+          </div>
+
+          <div class="welcome-actions">
+            <button id="btn-welcome-new" class="action-card primary">
+              <div class="action-icon">
+                <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><path d="M12 10v6M9 13h6"/></svg>
+              </div>
+              <div class="action-text">
+                <strong>Buat Folder Proyek Baru</strong>
+                <span>Pilih nama, lokasi penyimpanan, dan template awal.</span>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+            </button>
+
+            <button id="btn-welcome-open" class="action-card">
+              <div class="action-icon">
+                <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v2H5l-2 6z"/><path d="M3 19l2-8h16l-2 8z"/></svg>
+              </div>
+              <div class="action-text">
+                <strong>Buka Folder yang Ada</strong>
+                <span>Telusuri folder di HP (MT Manager, Download, Documents).</span>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+            </button>
+          </div>
+
+          <div class="recent-section">
+            <div class="section-label">Folder Terbaru</div>
+            <div id="recent-list" class="recent-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Workspace View -->
+      <section id="workspace-view" class="workspace-view hidden">
+        <nav id="tab-bar" class="tab-bar"></nav>
+        <main id="editor-container" class="editor-container">
+          <div id="empty-editor" class="empty-editor hidden">
+            <div class="empty-mark">&lt;/&gt;</div>
+            <p>Belum ada file yang dibuka</p>
+            <div class="empty-btns">
+              <button id="btn-empty-explorer" class="btn-secondary">Buka Explorer</button>
+              <button id="btn-empty-newfile" class="btn-primary">File Baru</button>
+            </div>
+          </div>
+        </main>
+
+        <!-- Bottom Log Panel -->
+        <section id="bottom-panel" class="bottom-panel hidden">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span>LOG &amp; PATH</span>
+              <span class="panel-tag">Terminal Termux/SSH: Tahap 2</span>
+            </div>
+            <div class="panel-actions">
+              <button id="btn-copy-ws-path" class="mini-btn">Salin Path</button>
+              <button id="btn-close-panel" class="icon-btn sm" aria-label="Tutup panel">
+                <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </button>
+            </div>
+          </div>
+          <div id="panel-output" class="panel-output"></div>
+        </section>
+
+        <!-- Accessory Keyboard Bar -->
+        <div id="accessory-bar" class="accessory-bar">
+          <button data-action="tab">Tab</button>
+          <button data-insert="{">{</button>
+          <button data-insert="}">}</button>
+          <button data-insert="(">(</button>
+          <button data-insert=")">)</button>
+          <button data-insert="[">[</button>
+          <button data-insert="]">]</button>
+          <button data-insert=";">;</button>
+          <button data-insert="=">=</button>
+          <button data-insert="&lt;">&lt;</button>
+          <button data-insert="&gt;">&gt;</button>
+          <button data-insert='"'>&quot;</button>
+          <button data-insert="'">'</button>
+          <button data-insert="`">`</button>
+          <button data-insert="/">/</button>
+          <button data-insert="_">_</button>
+          <button data-action="left">←</button>
+          <button data-action="right">→</button>
+          <button data-action="undo">↶</button>
+          <button data-action="redo">↷</button>
+        </div>
+      </section>
+
+      <!-- Status Bar -->
+      <footer class="statusbar">
+        <button id="btn-panel-toggle" class="status-btn">Log &amp; Path</button>
+        <span id="status-cursor">Siap</span>
+        <span id="status-lang">AdCode</span>
+      </footer>
+
+      <!-- Explorer Drawer -->
+      <div id="drawer-backdrop" class="backdrop hidden"></div>
+      <aside id="explorer-drawer" class="drawer hidden">
+        <div class="drawer-header">
+          <div class="drawer-title-group">
+            <span class="drawer-eyebrow">EXPLORER</span>
+            <strong id="drawer-ws-name">Belum ada folder</strong>
+            <button id="drawer-ws-path" class="path-copy-btn" title="Ketuk untuk salin path">-</button>
+          </div>
+          <button id="btn-close-drawer" class="icon-btn sm" aria-label="Tutup Explorer">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+
+        <div class="drawer-toolbar">
+          <button id="btn-new-file" class="tool-btn" title="Buat File Baru">+ File</button>
+          <button id="btn-new-dir" class="tool-btn" title="Buat Folder Baru">+ Folder</button>
+          <button id="btn-drawer-refresh" class="tool-btn icon-only" title="Muat Ulang">
+            <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2 5.3M20 4v7h-7"/></svg>
+          </button>
+          <button id="btn-switch-workspace" class="tool-btn" title="Ganti Folder">Folder</button>
+        </div>
+
+        <div id="file-tree" class="file-tree"></div>
+
+        <div class="drawer-footer">
+          <button id="btn-go-welcome" class="footer-link">← Layar Awal AdCode</button>
+        </div>
+      </aside>
+
+      <!-- Search Modal (Fixed dismiss + Search by Folder) -->
+      <div id="search-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span>Cari File &amp; Kode</span>
+            <button id="btn-close-search" class="icon-btn close-strong" aria-label="Tutup Pencarian">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+
+          <div class="search-controls">
+            <div class="field-row">
+              <label for="search-scope">Folder:</label>
+              <select id="search-scope"></select>
+            </div>
+
+            <div class="mode-pills">
+              <button data-search-mode="both" class="pill active">Semua</button>
+              <button data-search-mode="filename" class="pill">Nama File</button>
+              <button data-search-mode="content" class="pill">Isi Kode</button>
+            </div>
+
+            <div class="input-with-clear">
+              <input id="search-input" type="text" placeholder="Ketik nama file atau potongan kode..." autocomplete="off" />
+              <button id="btn-clear-search" class="clear-btn hidden" aria-label="Hapus teks">
+                <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="search-meta" class="search-meta"></div>
+          <div id="search-results" class="modal-list"></div>
+
+          <div class="modal-footer">
+            <button id="btn-done-search" class="btn-secondary full-btn">Tutup Pencarian</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Command Palette -->
+      <div id="palette-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span>Command Palette</span>
+            <button id="btn-close-palette" class="icon-btn close-strong" aria-label="Tutup Command Palette">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="search-controls">
+            <input id="palette-input" type="text" placeholder="Cari perintah..." autocomplete="off" />
+          </div>
+          <div id="palette-list" class="modal-list"></div>
+          <div class="modal-footer">
+            <button id="btn-done-palette" class="btn-secondary full-btn">Tutup</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- New Project Modal -->
+      <div id="project-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span>Buat Folder Proyek Baru</span>
+            <button id="btn-close-project" class="icon-btn close-strong" aria-label="Tutup">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="form-body">
+            <label class="field-label">Nama Folder Proyek</label>
+            <input id="project-name-input" type="text" placeholder="contoh: web-ku atau belajar-rust" autocomplete="off" />
+
+            <label class="field-label">Lokasi Induk</label>
+            <div class="path-picker-row">
+              <span id="project-base-preview" class="path-preview"></span>
+              <button id="btn-pick-project-base" class="chip-btn">Ubah</button>
+            </div>
+
+            <label class="field-label">Template Awal</label>
+            <div id="template-pills" class="template-grid">
+              <button data-tpl="web" class="tpl-btn active">Web (HTML/CSS/JS)</button>
+              <button data-tpl="python" class="tpl-btn">Python</button>
+              <button data-tpl="rust" class="tpl-btn">Rust</button>
+              <button data-tpl="cpp" class="tpl-btn">C++</button>
+              <button data-tpl="empty" class="tpl-btn">Kosong</button>
+            </div>
+          </div>
+          <div class="modal-footer row-btns">
+            <button id="btn-cancel-project" class="btn-secondary">Batal</button>
+            <button id="btn-submit-project" class="btn-primary">Buat &amp; Buka</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Folder Browser Modal -->
+      <div id="browser-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card tall">
+          <div class="modal-header">
+            <span id="browser-title">Buka Folder yang Ada</span>
+            <button id="btn-close-browser" class="icon-btn close-strong" aria-label="Tutup">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="browser-shortcuts" id="browser-shortcuts"></div>
+          <div class="browser-pathbar">
+            <button id="btn-browser-up" class="chip-btn">↑ Naik</button>
+            <span id="browser-current-path" class="browser-path-text"></span>
+            <button id="btn-browser-mkdir" class="chip-btn">+ Folder</button>
+          </div>
+          <div id="browser-list" class="modal-list"></div>
+          <div class="modal-footer row-btns">
+            <button id="btn-cancel-browser" class="btn-secondary">Batal</button>
+            <button id="btn-select-browser" class="btn-primary">Pilih Folder Ini</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Entry Dialog Modal (Create File / Create Folder / Rename / Delete) -->
+      <div id="entry-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span id="entry-modal-title">Buat Baru</span>
+            <button id="btn-close-entry" class="icon-btn close-strong" aria-label="Tutup">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="form-body">
+            <p id="entry-modal-desc" class="entry-desc"></p>
+            <div id="entry-target-box" class="target-preview"></div>
+            <input id="entry-modal-input" type="text" autocomplete="off" />
+          </div>
+          <div class="modal-footer row-btns">
+            <button id="btn-cancel-entry" class="btn-secondary">Batal</button>
+            <button id="btn-submit-entry" class="btn-primary">Simpan</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Row Action Sheet -->
+      <div id="action-modal" class="modal bottom-align hidden" role="dialog" aria-modal="true">
+        <div class="sheet-card">
+          <div class="sheet-header">
+            <div>
+              <strong id="action-title"></strong>
+              <small id="action-path"></small>
+            </div>
+            <button id="btn-close-action" class="icon-btn close-strong" aria-label="Tutup">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div id="action-list" class="sheet-list"></div>
+        </div>
+      </div>
+
+      <div id="toast" class="toast hidden"></div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
