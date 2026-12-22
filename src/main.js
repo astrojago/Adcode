@@ -48,6 +48,16 @@ const lintComp = new Compartment();
 const SETTINGS_KEY = "adcode_settings";
 const RECENT_KEY = "adcode_recent_workspaces";
 const TABS_KEY_PREFIX = "adcode_tabs_";
+const TERM_MODE_KEY = "adcode_term_mode";
+const TERM_HIST_KEY = "adcode_term_history";
+const TERMUX_CFG_KEY = "adcode_termux_cfg";
+const GIT_CFG_PREFIX = "adcode_git_cfg_";
+const GIT_LAST_TOKEN_KEY = "adcode_git_last_token";
+
+const RUNNABLE_EXTS = new Set([
+  "py", "js", "mjs", "ts", "rs", "c", "cpp", "sh", "bash",
+  "go", "php", "rb", "lua", "java", "kt", "dart",
+]);
 
 const defaultSettings = {
   theme: "dark",
@@ -64,6 +74,24 @@ try {
   settings = { ...defaultSettings, ...saved };
 } catch {}
 
+let termMode = localStorage.getItem(TERM_MODE_KEY) === "termux" ? "termux" : "local";
+let termuxConfig = { url: "http://127.0.0.1:7878", token: "" };
+try {
+  const savedTx = JSON.parse(localStorage.getItem(TERMUX_CFG_KEY) || "{}");
+  if (savedTx.url) termuxConfig.url = String(savedTx.url);
+  if (savedTx.token) termuxConfig.token = String(savedTx.token);
+} catch {}
+
+let termHistory = [];
+try {
+  const savedH = JSON.parse(localStorage.getItem(TERM_HIST_KEY) || "[]");
+  if (Array.isArray(savedH)) termHistory = savedH.slice(-80);
+} catch {}
+let termHistIdx = termHistory.length;
+let termCwd = "/storage/emulated/0/AdCode";
+let termRunning = false;
+let bridgeOnline = null; // null | true | false
+
 let storageStatus = {
   primary_root: "/storage/emulated/0/AdCode",
   storage_base: "/storage/emulated/0",
@@ -79,20 +107,31 @@ let expandedDirs = new Set();
 const tabs = new Map(); // path -> { name, path, savedContent, dirty, state, diagnostics }
 let editorView = null;
 let autoSaveTimer = null;
-let panelTab = "problems"; // "problems" | "log"
+let panelTab = "terminal"; // "terminal" | "problems" | "log"
+let drawerTab = "files"; // "files" | "git"
+
+let gitConfig = { repo: "", branch: "main", token: "" };
+let gitChanges = []; // [{ rel_path, status: "M" | "U", localSha }]
+let gitStatusMap = new Map(); // rel_path -> "M" | "U"
+let gitRemoteTreeMap = new Map(); // rel_path -> { sha, size }
+let gitLastCommitSha = "";
+let gitLastTreeSha = "";
+let gitBusy = false;
 
 let searchMode = "both";
 let searchTimer = null;
 let selectedTemplate = "web";
 let projectBaseDir = "";
 let browserCurrentPath = "";
-let browserPurpose = "open";
+let browserPurpose = "open"; // "open" | "pick_base" | "pick_zip"
 let entryModalConfig = null;
 
 const SVG_CHEVRON =
   '<svg class="tree-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
 const SVG_FOLDER =
   '<svg class="folder-icon" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>';
+const SVG_ZIP =
+  '<svg class="folder-icon" viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="M12 6v12M10 9h4M10 12h4M10 15h4"/></svg>';
 const SVG_SEARCH_SM =
   '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg>';
 const SVG_MORE =
@@ -129,9 +168,20 @@ const relToRoot = (p) => {
   if (n === r) return "";
   return n.startsWith(r + "/") ? n.slice(r.length + 1) : n;
 };
+const getExt = (filename) => {
+  const parts = String(filename || "").split(".");
+  return parts.length > 1 ? parts.pop().toLowerCase() : "";
+};
+const shQuote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 function detectLanguage(filename) {
-  const ext = (filename.split(".").pop() || "").toLowerCase();
+  const ext = getExt(filename);
   const map = {
     rs: { label: "Rust", color: "#dea584", ext: rust() },
     py: { label: "Python", color: "#3572a5", ext: python() },
@@ -174,7 +224,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.add("hidden"), 2000);
+  showToast._t = setTimeout(() => el.classList.add("hidden"), 2300);
 }
 
 function logPanel(msg) {
@@ -185,7 +235,7 @@ function logPanel(msg) {
   out.scrollTop = out.scrollHeight;
 }
 
-async function copyText(text) {
+async function copyText(text, label = "Disalin ke clipboard") {
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text);
@@ -202,7 +252,7 @@ async function copyText(text) {
     document.execCommand("copy");
     document.body.removeChild(ta);
   }
-  showToast("Path disalin");
+  showToast(label);
 }
 
 function syncViewportHeight() {
@@ -340,6 +390,10 @@ async function refreshStorageStatus() {
     if (!projectBaseDir) {
       projectBaseDir = storageStatus.primary_root;
     }
+    if (!workspaceRoot && termCwd === "/storage/emulated/0/AdCode") {
+      termCwd = storageStatus.primary_root;
+      updateTermUI();
+    }
     const banner = document.getElementById("storage-banner");
     const txt = document.getElementById("storage-text");
     if (storageStatus.has_primary_access) {
@@ -375,6 +429,8 @@ function closeTopOverlay() {
     "action-modal",
     "entry-modal",
     "preview-modal",
+    "termux-modal",
+    "git-config-modal",
     "settings-modal",
     "browser-modal",
     "project-modal",
@@ -409,23 +465,27 @@ function updateTopbarAndBreadcrumbs() {
   const titleEl = document.getElementById("topbar-title");
   const crumbsEl = document.getElementById("breadcrumbs");
   const previewBtn = document.getElementById("btn-preview-html");
+  const runBtn = document.getElementById("btn-run-code");
 
   if (!workspaceRoot) {
     titleEl.textContent = "AdCode";
     crumbsEl.classList.add("hidden");
     previewBtn.classList.add("hidden");
+    runBtn.classList.add("hidden");
     return;
   }
   if (!activePath || !tabs.has(activePath)) {
     titleEl.textContent = baseName(workspaceRoot);
     crumbsEl.classList.add("hidden");
     previewBtn.classList.add("hidden");
+    runBtn.classList.add("hidden");
     return;
   }
   const tab = tabs.get(activePath);
   titleEl.textContent = tab.name;
-  const ext = (tab.name.split(".").pop() || "").toLowerCase();
+  const ext = getExt(tab.name);
   previewBtn.classList.toggle("hidden", ext !== "html" && ext !== "htm");
+  runBtn.classList.toggle("hidden", !RUNNABLE_EXTS.has(ext));
 
   const rel = relToRoot(activePath);
   crumbsEl.classList.remove("hidden");
@@ -446,6 +506,13 @@ function updateCursorStatus(state) {
   const pos = state.selection.main.head;
   const line = state.doc.lineAt(pos);
   document.getElementById("status-cursor").textContent = `Ln ${line.number}, Col ${pos - line.from + 1}`;
+}
+
+function syncStatusPanelHighlights() {
+  const panelOpen = !document.getElementById("bottom-panel").classList.contains("hidden");
+  document.getElementById("btn-problems-toggle").classList.toggle("active", panelOpen && panelTab === "problems");
+  document.getElementById("btn-terminal-toggle").classList.toggle("active", panelOpen && panelTab === "terminal");
+  document.getElementById("btn-output-toggle").classList.toggle("active", panelOpen && panelTab === "log");
 }
 
 function renderProblemsUI() {
@@ -488,10 +555,7 @@ function renderProblemsUI() {
     item.addEventListener("click", () => {
       if (activePath !== path) switchTab(path);
       if (editorView) {
-        editorView.dispatch({
-          selection: { anchor: clampedPos },
-          scrollIntoView: true,
-        });
+        editorView.dispatch({ selection: { anchor: clampedPos }, scrollIntoView: true });
         editorView.focus();
       }
     });
@@ -501,17 +565,597 @@ function renderProblemsUI() {
 
 function setPanelTab(name) {
   panelTab = name;
+  document.getElementById("tab-btn-terminal").classList.toggle("active", name === "terminal");
   document.getElementById("tab-btn-problems").classList.toggle("active", name === "problems");
   document.getElementById("tab-btn-log").classList.toggle("active", name === "log");
+  document.getElementById("terminal-pane").classList.toggle("hidden", name !== "terminal");
   document.getElementById("problems-list").classList.toggle("hidden", name !== "problems");
   document.getElementById("panel-output").classList.toggle("hidden", name !== "log");
+  syncStatusPanelHighlights();
 }
 
 function openBottomPanel(tabName) {
   document.getElementById("bottom-panel").classList.remove("hidden");
-  if (tabName) setPanelTab(tabName);
+  setPanelTab(tabName || panelTab);
 }
 
+function toggleBottomPanelTab(tabName) {
+  const bp = document.getElementById("bottom-panel");
+  if (!bp.classList.contains("hidden") && panelTab === tabName) {
+    bp.classList.add("hidden");
+    syncStatusPanelHighlights();
+  } else {
+    openBottomPanel(tabName);
+    if (tabName === "terminal") {
+      setTimeout(() => document.getElementById("term-input").focus(), 40);
+    }
+  }
+}
+
+function setDrawerTab(name) {
+  drawerTab = name;
+  document.getElementById("drawer-tab-files").classList.toggle("active", name === "files");
+  document.getElementById("drawer-tab-git").classList.toggle("active", name === "git");
+  document.getElementById("drawer-files-pane").classList.toggle("hidden", name !== "files");
+  document.getElementById("drawer-git-pane").classList.toggle("hidden", name !== "git");
+}
+
+/* Terminal Engine (Local /system/bin/sh + Termux Bridge) */
+function saveTermuxConfig() {
+  localStorage.setItem(TERMUX_CFG_KEY, JSON.stringify(termuxConfig));
+}
+
+function updateTermUI() {
+  document.getElementById("btn-term-mode-local").classList.toggle("active", termMode === "local");
+  document.getElementById("btn-term-mode-termux").classList.toggle("active", termMode === "termux");
+  document.getElementById("term-cwd").textContent = termCwd || workspaceRoot || storageStatus.primary_root;
+  document.getElementById("btn-term-stop").classList.toggle("hidden", !termRunning);
+  const dot = document.getElementById("term-bridge-dot");
+  dot.classList.remove("online", "offline");
+  if (bridgeOnline === true) dot.classList.add("online");
+  if (bridgeOnline === false) dot.classList.add("offline");
+}
+
+function appendTermMeta(text, cls = "meta") {
+  const out = document.getElementById("term-output");
+  const div = document.createElement("div");
+  div.className = `term-line ${cls}`;
+  div.textContent = text;
+  out.appendChild(div);
+  out.scrollTop = out.scrollHeight;
+}
+
+const ERR_LINK_RE =
+  /File "([^"]+)", line (\d+)|([./\w-]+\.(?:py|js|mjs|jsx|ts|tsx|rs|c|h|cpp|hpp|java|kt|dart|go|php|rb|lua|sh|html|css|json)):(\d+)(?::(\d+))?/g;
+
+async function jumpToErrorLocation(rawFile, lineNum, colNum) {
+  let target = null;
+  const clean = rawFile.replace(/\\/g, "/");
+  if (clean.startsWith("/")) {
+    target = normPath(clean);
+  } else {
+    const tryCwd = joinPath(termCwd || workspaceRoot, clean);
+    const tryRoot = workspaceRoot ? joinPath(workspaceRoot, clean) : "";
+    const matchEntry =
+      entries.find((e) => !e.is_dir && e.path === tryCwd) ||
+      entries.find((e) => !e.is_dir && e.path === tryRoot) ||
+      entries.find((e) => !e.is_dir && (e.rel_path === clean || e.rel_path.endsWith("/" + clean)));
+    target = matchEntry ? matchEntry.path : tryCwd;
+  }
+  await openFile(target, baseName(target));
+  if (editorView) {
+    const maxLine = editorView.state.doc.lines;
+    const ln = Math.min(Math.max(1, parseInt(lineNum, 10) || 1), maxLine);
+    const info = editorView.state.doc.line(ln);
+    const col = Math.max(0, (parseInt(colNum, 10) || 1) - 1);
+    const pos = Math.min(info.from + col, info.to);
+    editorView.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+    editorView.focus();
+  }
+}
+
+function appendTermOutput(text, cls = "") {
+  if (!text) return;
+  const out = document.getElementById("term-output");
+  const lines = String(text).replace(/\r\n/g, "\n").split("\n");
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+
+  lines.forEach((line) => {
+    const div = document.createElement("div");
+    div.className = `term-line ${cls}`.trim();
+    ERR_LINK_RE.lastIndex = 0;
+    let lastIdx = 0;
+    let m;
+    let hasMatch = false;
+    while ((m = ERR_LINK_RE.exec(line)) !== null) {
+      hasMatch = true;
+      if (m.index > lastIdx) {
+        div.appendChild(document.createTextNode(line.slice(lastIdx, m.index)));
+      }
+      const fileStr = m[1] || m[3];
+      const lineStr = m[2] || m[4];
+      const colStr = m[5] || "1";
+      const span = document.createElement("span");
+      span.className = "term-err-link";
+      span.textContent = m[0];
+      span.title = "Ketuk untuk buka baris error";
+      span.addEventListener("click", () => jumpToErrorLocation(fileStr, lineStr, colStr));
+      div.appendChild(span);
+      lastIdx = m.index + m[0].length;
+    }
+    if (!hasMatch) {
+      div.textContent = line;
+    } else if (lastIdx < line.length) {
+      div.appendChild(document.createTextNode(line.slice(lastIdx)));
+    }
+    out.appendChild(div);
+  });
+  out.scrollTop = out.scrollHeight;
+}
+
+async function checkTermuxBridgeSilent() {
+  try {
+    await invoke("check_termux_bridge", { url: termuxConfig.url, token: termuxConfig.token });
+    bridgeOnline = true;
+  } catch {
+    bridgeOnline = false;
+  }
+  updateTermUI();
+}
+
+function updateBridgeCmdPreview() {
+  const tokenVal = document.getElementById("termux-token").value.trim();
+  const base = `python3 ${storageStatus.primary_root}/adcode_bridge.py`;
+  document.getElementById("termux-cmd-preview").textContent = tokenVal
+    ? `ADCODE_TOKEN=${tokenVal} ${base}`
+    : base;
+}
+
+function openTermuxModal() {
+  document.getElementById("termux-url").value = termuxConfig.url;
+  document.getElementById("termux-token").value = termuxConfig.token;
+  document.getElementById("termux-conn-status").textContent =
+    bridgeOnline === true
+      ? "Status: Termux Bridge terhubung"
+      : bridgeOnline === false
+      ? "Status: Tidak terhubung (jalankan skrip di Termux)"
+      : "Status: Belum dicek";
+  updateBridgeCmdPreview();
+  openModal("termux-modal");
+}
+
+function buildRunCommand(filePath, ext) {
+  const q = shQuote(filePath);
+  const binOut = '"${TMPDIR:-/tmp}/adcode_bin"';
+  switch (ext) {
+    case "sh":
+    case "bash":
+      return `sh ${q}`;
+    case "py":
+      return `python3 ${q}`;
+    case "js":
+    case "mjs":
+      return `node ${q}`;
+    case "ts":
+      return `npx tsx ${q}`;
+    case "rs":
+      if (entries.some((e) => !e.is_dir && e.rel_path === "Cargo.toml")) {
+        return "cargo run";
+      }
+      return `rustc ${q} -o ${binOut} && ${binOut}`;
+    case "c":
+      return `gcc ${q} -o ${binOut} && ${binOut}`;
+    case "cpp":
+      return `g++ -std=c++17 ${q} -o ${binOut} && ${binOut}`;
+    case "go":
+      return `go run ${q}`;
+    case "php":
+      return `php ${q}`;
+    case "rb":
+      return `ruby ${q}`;
+    case "lua":
+      return `lua ${q}`;
+    case "java":
+      return `java ${q}`;
+    case "kt":
+      return `kotlinc ${q} -include-runtime -d "\${TMPDIR:-/tmp}/adcode.jar" && java -jar "\${TMPDIR:-/tmp}/adcode.jar"`;
+    case "dart":
+      return `dart run ${q}`;
+    default:
+      return "";
+  }
+}
+
+async function executeTermCommand(rawCmd) {
+  const cmd = String(rawCmd || "").trim();
+  if (!cmd) return;
+  openBottomPanel("terminal");
+
+  if (cmd === "clear") {
+    document.getElementById("term-output").innerHTML = "";
+    return;
+  }
+
+  if (termHistory[termHistory.length - 1] !== cmd) {
+    termHistory.push(cmd);
+    if (termHistory.length > 80) termHistory = termHistory.slice(-80);
+    localStorage.setItem(TERM_HIST_KEY, JSON.stringify(termHistory));
+  }
+  termHistIdx = termHistory.length;
+
+  appendTermMeta(`[${termMode}] $ ${cmd}`, "cmd");
+  termRunning = true;
+  updateTermUI();
+
+  try {
+    let res;
+    if (termMode === "termux") {
+      res = await invoke("run_termux_bridge", {
+        url: termuxConfig.url,
+        token: termuxConfig.token,
+        cmd,
+        cwd: termCwd || workspaceRoot || storageStatus.primary_root,
+      });
+      bridgeOnline = true;
+    } else {
+      res = await invoke("run_local_shell", {
+        cmd,
+        cwd: termCwd || workspaceRoot || storageStatus.primary_root,
+      });
+    }
+    if (res.cwd) termCwd = res.cwd;
+    if (res.stdout) appendTermOutput(res.stdout, "");
+    if (res.stderr) appendTermOutput(res.stderr, "err");
+    if (res.cancelled) appendTermMeta("(dihentikan)", "meta");
+    else if (res.timed_out) appendTermMeta("(timeout 60 detik)", "err");
+    else if (res.exit_code !== 0) appendTermMeta(`(exit ${res.exit_code})`, "err");
+  } catch (err) {
+    if (termMode === "termux") bridgeOnline = false;
+    appendTermOutput(String(err), "err");
+    if (termMode === "termux") {
+      appendTermMeta("Tip: Buka tombol Bridge lalu jalankan adcode_bridge.py di Termux.", "meta");
+    }
+  } finally {
+    termRunning = false;
+    updateTermUI();
+  }
+}
+
+async function runActiveFile() {
+  if (!activePath || !tabs.has(activePath)) return;
+  const tab = tabs.get(activePath);
+  const ext = getExt(tab.name);
+  const cmd = buildRunCommand(activePath, ext);
+  if (!cmd) return showToast(`File .${ext} tidak bisa dijalankan langsung`);
+  if (tab.dirty) await saveActiveFile(true);
+
+  if (termMode === "local" && ext !== "sh" && ext !== "bash") {
+    await checkTermuxBridgeSilent();
+    if (bridgeOnline) {
+      termMode = "termux";
+      localStorage.setItem(TERM_MODE_KEY, termMode);
+      updateTermUI();
+      appendTermMeta("Beralih otomatis ke mode Termux untuk menjalankan kode.", "meta");
+    } else {
+      openBottomPanel("terminal");
+      appendTermMeta(
+        `File .${ext} membutuhkan Termux Bridge (mode Local hanya mendukung shell sh).`,
+        "err"
+      );
+      openTermuxModal();
+      return;
+    }
+  }
+  await executeTermCommand(cmd);
+}
+
+/* Source Control (GitHub Sync via Git Blob SHA-1 + Git Data API) */
+function loadGitConfigForWorkspace(wsPath) {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(GIT_CFG_PREFIX + wsPath) || "{}");
+  } catch {}
+  gitConfig = {
+    repo: saved.repo || "",
+    branch: saved.branch || "main",
+    token: saved.token || localStorage.getItem(GIT_LAST_TOKEN_KEY) || "",
+  };
+  document.getElementById("git-repo-label").textContent = gitConfig.repo
+    ? `${gitConfig.repo} (${gitConfig.branch})`
+    : "Belum disetel";
+  gitChanges = [];
+  gitStatusMap = new Map();
+  gitRemoteTreeMap = new Map();
+  gitLastCommitSha = "";
+  gitLastTreeSha = "";
+  renderGitUI();
+}
+
+function saveGitConfigForWorkspace() {
+  if (!workspaceRoot) return;
+  localStorage.setItem(GIT_CFG_PREFIX + workspaceRoot, JSON.stringify(gitConfig));
+  if (gitConfig.token) localStorage.setItem(GIT_LAST_TOKEN_KEY, gitConfig.token);
+  document.getElementById("git-repo-label").textContent = gitConfig.repo
+    ? `${gitConfig.repo} (${gitConfig.branch})`
+    : "Belum disetel";
+}
+
+function setGitStatusMsg(msg) {
+  document.getElementById("git-status-msg").textContent = msg;
+}
+
+function renderGitUI() {
+  const badge = document.getElementById("git-badge");
+  const list = document.getElementById("git-changes-list");
+  badge.textContent = String(gitChanges.length);
+  badge.classList.toggle("hidden", gitChanges.length === 0);
+
+  if (!gitConfig.repo) {
+    list.innerHTML = '<div class="tree-empty">Ketuk Config untuk menyambungkan repository GitHub.</div>';
+    return;
+  }
+  if (!gitChanges.length) {
+    list.innerHTML = '<div class="tree-empty">Tidak ada perubahan lokal (atau ketuk Scan).</div>';
+    return;
+  }
+  list.innerHTML = "";
+  gitChanges.forEach((ch) => {
+    const row = document.createElement("div");
+    row.className = "git-change-row";
+    row.innerHTML = `<span class="git-change-path">${esc(ch.rel_path)}</span><span class="git-badge-inline ${ch.status}">${ch.status}</span>`;
+    row.onclick = async () => {
+      await openFile(joinPath(workspaceRoot, ch.rel_path), baseName(ch.rel_path));
+      toggleDrawer(false);
+    };
+    list.appendChild(row);
+  });
+}
+
+async function ghFetch(path, options = {}) {
+  const headers = {
+    Accept: "application/vnd.github+json",
+    ...(options.headers || {}),
+  };
+  if (gitConfig.token) {
+    headers.Authorization = `Bearer ${gitConfig.token}`;
+  }
+  const resp = await fetch(`https://api.github.com${path}`, { ...options, headers });
+  const text = await resp.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {}
+  if (!resp.ok) {
+    const msg = (data && data.message) || text || `HTTP ${resp.status}`;
+    throw new Error(`GitHub ${resp.status}: ${msg}`);
+  }
+  return data;
+}
+
+function cleanRepoSlug(repo) {
+  return String(repo || "")
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+}
+
+async function scanGitStatus() {
+  if (!workspaceRoot) return;
+  const repo = cleanRepoSlug(gitConfig.repo);
+  if (!repo || !repo.includes("/")) {
+    setGitStatusMsg("Isi repository dengan format owner/nama di Config.");
+    openModal("git-config-modal");
+    return;
+  }
+  if (gitBusy) return;
+  gitBusy = true;
+  setGitStatusMsg("Memindai status file terhadap GitHub...");
+  try {
+    const branch = gitConfig.branch || "main";
+    const refData = await ghFetch(`/repos/${repo}/git/ref/heads/${encodeURIComponent(branch)}`);
+    gitLastCommitSha = refData.object.sha;
+    const commitData = await ghFetch(`/repos/${repo}/git/commits/${gitLastCommitSha}`);
+    gitLastTreeSha = commitData.tree.sha;
+    const treeData = await ghFetch(`/repos/${repo}/git/trees/${gitLastTreeSha}?recursive=1`);
+
+    gitRemoteTreeMap = new Map();
+    if (treeData && Array.isArray(treeData.tree)) {
+      treeData.tree.forEach((item) => {
+        if (item.type === "blob") {
+          gitRemoteTreeMap.set(item.path, { sha: item.sha, size: item.size || 0 });
+        }
+      });
+    }
+
+    const localBlobs = await invoke("compute_git_blobs", { root: workspaceRoot });
+    gitChanges = [];
+    gitStatusMap = new Map();
+    localBlobs.forEach((b) => {
+      const rem = gitRemoteTreeMap.get(b.rel_path);
+      if (!rem) {
+        gitChanges.push({ rel_path: b.rel_path, status: "U", localSha: b.sha });
+        gitStatusMap.set(b.rel_path, "U");
+      } else if (rem.sha !== b.sha) {
+        gitChanges.push({ rel_path: b.rel_path, status: "M", localSha: b.sha });
+        gitStatusMap.set(b.rel_path, "M");
+      }
+    });
+    gitChanges.sort((a, b) => a.rel_path.localeCompare(b.rel_path));
+    setGitStatusMsg(
+      gitChanges.length
+        ? `${gitChanges.length} file berubah/baru dibanding ${repo}@${branch}.`
+        : `Sinkron dengan ${repo}@${branch}.`
+    );
+    renderGitUI();
+    renderTree();
+  } catch (err) {
+    setGitStatusMsg(`Gagal scan: ${err.message}`);
+    logPanel(`Git scan error: ${err.message}`);
+  } finally {
+    gitBusy = false;
+  }
+}
+
+async function saveAllDirtyTabs() {
+  for (const [p, t] of tabs.entries()) {
+    if (t.dirty) {
+      const content = p === activePath && editorView ? editorView.state.doc.toString() : t.state.doc.toString();
+      await invoke("write_file", { path: p, content });
+      t.savedContent = content;
+      t.dirty = false;
+      if (p === activePath && editorView) t.state = editorView.state;
+    }
+  }
+  renderTabs();
+  updateSaveButton();
+}
+
+async function pushGitChanges() {
+  const repo = cleanRepoSlug(gitConfig.repo);
+  const branch = gitConfig.branch || "main";
+  if (!repo || !gitConfig.token) {
+    showToast("Atur repo dan token GitHub di Config dulu");
+    openGitConfigModal();
+    return;
+  }
+  const msg = document.getElementById("git-commit-msg").value.trim();
+  if (!msg) return showToast("Tulis pesan commit dulu");
+  if (gitBusy) return;
+
+  await saveAllDirtyTabs();
+  if (!gitLastCommitSha || !gitChanges.length) {
+    await scanGitStatus();
+  }
+  if (!gitChanges.length) {
+    showToast("Tidak ada perubahan untuk di-push");
+    return;
+  }
+
+  gitBusy = true;
+  try {
+    const treeEntries = [];
+    for (let i = 0; i < gitChanges.length; i++) {
+      const ch = gitChanges[i];
+      setGitStatusMsg(`Upload ${i + 1}/${gitChanges.length}: ${ch.rel_path}`);
+      const b64 = await invoke("read_file_base64", { path: joinPath(workspaceRoot, ch.rel_path) });
+      const blob = await ghFetch(`/repos/${repo}/git/blobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: b64, encoding: "base64" }),
+      });
+      treeEntries.push({
+        path: ch.rel_path,
+        mode: "100644",
+        type: "blob",
+        sha: blob.sha,
+      });
+    }
+
+    setGitStatusMsg("Membuat commit di GitHub...");
+    const newTree = await ghFetch(`/repos/${repo}/git/trees`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ base_tree: gitLastTreeSha, tree: treeEntries }),
+    });
+    const newCommit = await ghFetch(`/repos/${repo}/git/commits`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: msg,
+        tree: newTree.sha,
+        parents: [gitLastCommitSha],
+      }),
+    });
+    await ghFetch(`/repos/${repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sha: newCommit.sha }),
+    });
+
+    gitLastCommitSha = newCommit.sha;
+    gitLastTreeSha = newTree.sha;
+    document.getElementById("git-commit-msg").value = "";
+    const pushedCount = gitChanges.length;
+    gitChanges = [];
+    gitStatusMap = new Map();
+    renderGitUI();
+    renderTree();
+    setGitStatusMsg(`Push sukses (${pushedCount} file) · ${newCommit.sha.slice(0, 7)}`);
+    logPanel(`Git push sukses: ${repo}@${branch} (${newCommit.sha.slice(0, 7)})`);
+    showToast("Commit & Push berhasil!");
+  } catch (err) {
+    setGitStatusMsg(`Gagal push: ${err.message}`);
+    logPanel(`Git push error: ${err.message}`);
+    showToast(`Gagal push: ${err.message}`);
+  } finally {
+    gitBusy = false;
+  }
+}
+
+async function pullFromGitHub() {
+  const repo = cleanRepoSlug(gitConfig.repo);
+  if (!repo) return openGitConfigModal();
+  openConfirmModal(
+    "Pull dari GitHub?",
+    `File lokal di proyek ini yang berbeda dengan ${repo}@${gitConfig.branch} akan ditimpa versi terbaru dari GitHub.`,
+    "Pull",
+    async () => {
+      await scanGitStatus();
+      if (!gitRemoteTreeMap.size) return;
+      gitBusy = true;
+      try {
+        const localBlobs = await invoke("compute_git_blobs", { root: workspaceRoot });
+        const localMap = new Map(localBlobs.map((b) => [b.rel_path, b.sha]));
+        const toFetch = [];
+        for (const [rel, rem] of gitRemoteTreeMap.entries()) {
+          if (localMap.get(rel) !== rem.sha) toFetch.push({ rel, sha: rem.sha });
+        }
+        if (!toFetch.length) {
+          setGitStatusMsg("Sudah versi terbaru dari GitHub.");
+          showToast("Sudah up to date");
+          return;
+        }
+        for (let i = 0; i < toFetch.length; i++) {
+          const item = toFetch[i];
+          setGitStatusMsg(`Pull ${i + 1}/${toFetch.length}: ${item.rel}`);
+          const blob = await ghFetch(`/repos/${repo}/git/blobs/${item.sha}`);
+          const full = joinPath(workspaceRoot, item.rel);
+          await invoke("write_file_base64", { path: full, contentB64: blob.content || "" });
+          if (tabs.has(full)) {
+            const fresh = await invoke("read_file", { path: full });
+            const st = makeEditorState(fresh, baseName(full));
+            tabs.get(full).savedContent = fresh;
+            tabs.get(full).dirty = false;
+            tabs.get(full).state = st;
+            if (activePath === full) switchTab(full);
+          }
+        }
+        await refreshFiles();
+        gitChanges = [];
+        gitStatusMap = new Map();
+        renderGitUI();
+        renderTree();
+        setGitStatusMsg(`Pull selesai (${toFetch.length} file diperbarui).`);
+        showToast(`Pull selesai: ${toFetch.length} file`);
+      } catch (err) {
+        setGitStatusMsg(`Gagal pull: ${err.message}`);
+        showToast(`Gagal pull: ${err.message}`);
+      } finally {
+        gitBusy = false;
+      }
+    }
+  );
+}
+
+function openGitConfigModal() {
+  document.getElementById("git-cfg-repo").value = gitConfig.repo;
+  document.getElementById("git-cfg-branch").value = gitConfig.branch || "main";
+  document.getElementById("git-cfg-token").value = gitConfig.token || "";
+  openModal("git-config-modal");
+}
+
+/* Editor State */
 function makeEditorState(content, filename) {
   const lang = detectLanguage(filename);
   return EditorState.create({
@@ -560,6 +1204,7 @@ function showWelcomeView() {
   document.getElementById("workspace-view").classList.add("hidden");
   document.getElementById("btn-save").classList.add("hidden");
   document.getElementById("btn-preview-html").classList.add("hidden");
+  document.getElementById("btn-run-code").classList.add("hidden");
   document.getElementById("status-cursor").textContent = "Ready";
   document.getElementById("status-lang").textContent = "AdCode";
   document.getElementById("topbar-title").textContent = "AdCode";
@@ -575,6 +1220,7 @@ function showWorkspaceView() {
   updateTargetDirBar();
   updateTopbarAndBreadcrumbs();
   updateSaveButton();
+  syncStatusPanelHighlights();
 }
 
 function toggleDrawer(open) {
@@ -594,13 +1240,16 @@ async function openWorkspace(path) {
   try {
     const list = await invoke("list_files", { root: p });
     workspaceRoot = p;
+    termCwd = p;
     entries = list;
     selectedDir = p;
     tabs.clear();
     activePath = null;
     expandedDirs = new Set();
     addRecentWorkspace(p);
+    loadGitConfigForWorkspace(p);
     showWorkspaceView();
+    updateTermUI();
     document.getElementById("empty-editor").classList.remove("hidden");
     renderTabs();
     renderTree();
@@ -608,7 +1257,6 @@ async function openWorkspace(path) {
     updateSearchScopeDropdown();
     logPanel(`Workspace: ${p} (${list.length} item)`);
 
-    // Restore previous tabs if files still exist
     let restored = false;
     try {
       const prev = JSON.parse(localStorage.getItem(TABS_KEY_PREFIX + p) || "null");
@@ -640,7 +1288,6 @@ async function refreshFiles() {
   if (!workspaceRoot) return;
   try {
     entries = await invoke("list_files", { root: workspaceRoot });
-    // Reset selectedDir if deleted
     const existsDir =
       selectedDir === workspaceRoot ||
       entries.some((e) => e.is_dir && e.path === selectedDir);
@@ -719,7 +1366,6 @@ function renderTreeNode(node, container, depth) {
     main.addEventListener("click", () => {
       if (expandedDirs.has(e.path)) {
         expandedDirs.delete(e.path);
-        // Reset target directory back up when collapsing folder
         if (selectedDir === e.path || selectedDir.startsWith(e.path + "/")) {
           const p = parentPath(e.path);
           selectedDir = p.startsWith(workspaceRoot) ? p : workspaceRoot;
@@ -781,17 +1427,25 @@ function renderTreeNode(node, container, depth) {
   for (const f of sortedFiles) {
     const lang = detectLanguage(f.name);
     const errs = tabs.has(f.path) ? (tabs.get(f.path).diagnostics || []).length : 0;
+    const gitSt = gitStatusMap.get(f.rel_path) || "";
 
     const row = document.createElement("div");
     row.className =
-      "tree-row" + (activePath === f.path ? " active" : "") + (errs > 0 ? " has-error" : "");
+      "tree-row" +
+      (activePath === f.path ? " active" : "") +
+      (errs > 0 ? " has-error" : "") +
+      (gitSt === "M" ? " git-m" : gitSt === "U" ? " git-u" : "");
     row.style.paddingLeft = `${22 + depth * 12}px`;
 
     const main = document.createElement("div");
     main.className = "tree-main";
+    const errHtml = errs > 0 ? `<span class="err-count">${errs}</span>` : "";
+    const gitHtml = gitSt
+      ? `<span class="git-badge-inline ${gitSt}"${errs > 0 ? ' style="margin-left:2px"' : ""}>${gitSt}</span>`
+      : "";
     main.innerHTML = `<span class="lang-dot" style="background:${lang.color}"></span><span class="tree-label">${esc(
       f.name
-    )}</span>${errs > 0 ? `<span class="err-count">${errs}</span>` : ""}`;
+    )}</span>${errHtml}${gitHtml}`;
     main.addEventListener("click", async () => {
       await openFile(f.path, f.name);
       toggleDrawer(false);
@@ -965,6 +1619,53 @@ function expandParents(fullPath) {
   }
 }
 
+/* Export & Import ZIP */
+function openExportZipModal() {
+  if (!workspaceRoot) return;
+  const downloadDir = `${storageStatus.storage_base}/Download`;
+  const defaultZip = `${baseName(workspaceRoot)}.zip`;
+  openEntryModal({
+    title: "Export ZIP Proyek",
+    desc: "Folder .git, node_modules, dan target otomatis dilewati.",
+    initialValue: defaultZip,
+    placeholder: "nama-proyek.zip",
+    submitLabel: "Export",
+    previewFn: (v) => {
+      const name = (v || defaultZip).endsWith(".zip") ? v || defaultZip : `${v}.zip`;
+      return `Tujuan: ${joinPath(downloadDir, name)}`;
+    },
+    onSubmit: async (val) => {
+      let name = val || defaultZip;
+      if (!name.toLowerCase().endsWith(".zip")) name += ".zip";
+      const destZip = joinPath(downloadDir, name);
+      const res = await invoke("export_project_zip", { root: workspaceRoot, destZip });
+      showToast(`ZIP dibuat: ${res.file_count} file (${formatBytes(res.total_bytes)})`);
+      logPanel(`Export ZIP sukses: ${res.zip_path} (${res.file_count} file)`);
+    },
+  });
+}
+
+function openImportZipPrompt(zipPath) {
+  const defaultFolder = baseName(zipPath).replace(/\.zip$/i, "") || "imported-project";
+  const baseDir = storageStatus.primary_root;
+  openEntryModal({
+    title: "Import ZIP Project",
+    desc: `Ekstrak ${baseName(zipPath)} ke folder baru:`,
+    initialValue: defaultFolder,
+    placeholder: "nama-folder-proyek",
+    submitLabel: "Ekstrak & Buka",
+    previewFn: (v) => `Tujuan: ${joinPath(baseDir, v || defaultFolder)}`,
+    onSubmit: async (val) => {
+      const folder = val || defaultFolder;
+      const destDir = joinPath(baseDir, folder);
+      const res = await invoke("import_project_zip", { zipPath, destDir });
+      showToast(`Ekstrak selesai (${res.file_count} file)`);
+      logPanel(`Import ZIP: ${zipPath} -> ${res.dest_dir} (${res.file_count} file)`);
+      await openWorkspace(res.dest_dir);
+    },
+  });
+}
+
 /* Entry Modal Helpers */
 function openEntryModal(cfg) {
   entryModalConfig = cfg;
@@ -1065,7 +1766,10 @@ function openRenameModal(entry) {
         t.path = target;
         t.name = baseName(target);
         tabs.set(target, t);
-        if (activePath === entry.path) activePath = target;
+        if (activePath === entry.path) {
+          activePath = target;
+          switchTab(target);
+        }
         renderTabs();
         updateTopbarAndBreadcrumbs();
       }
@@ -1125,7 +1829,7 @@ function openActionSheet(entry) {
     });
   }
   items.push({ label: "Rename", fn: () => openRenameModal(entry) });
-  items.push({ label: "Copy Path", fn: () => copyText(entry.path) });
+  items.push({ label: "Copy Path", fn: () => copyText(entry.path, "Path disalin") });
   items.push({
     label: `Delete ${entry.is_dir ? "Folder" : "File"}`,
     danger: true,
@@ -1318,7 +2022,7 @@ async function openHtmlPreview() {
   openModal("preview-modal");
 }
 
-/* Folder Browser & New Project */
+/* Folder & ZIP Browser */
 function renderBrowserShortcuts() {
   const bar = document.getElementById("browser-shortcuts");
   bar.innerHTML = "";
@@ -1343,19 +2047,42 @@ async function loadBrowserDir(dir) {
   document.getElementById("browser-current-path").textContent = target;
   const box = document.getElementById("browser-list");
   try {
-    const dirs = await invoke("list_directories", { path: target });
-    box.innerHTML = "";
-    if (!dirs.length) {
-      box.innerHTML = '<div class="modal-item"><small>Tidak ada subfolder. Ketuk "Pilih Folder" atau "+ Folder".</small></div>';
-      return;
+    if (browserPurpose === "pick_zip") {
+      const items = await invoke("list_dir_and_zips", { path: target });
+      box.innerHTML = "";
+      if (!items.length) {
+        box.innerHTML = '<div class="modal-item"><small>Tidak ada folder atau file .zip di sini.</small></div>';
+        return;
+      }
+      items.forEach((it) => {
+        const row = document.createElement("div");
+        row.className = "browser-row" + (it.is_dir ? "" : " is-zip");
+        row.innerHTML = `${it.is_dir ? SVG_FOLDER : SVG_ZIP}<span>${esc(it.name)}</span>`;
+        row.onclick = () => {
+          if (it.is_dir) {
+            loadBrowserDir(it.path);
+          } else {
+            closeModal("browser-modal");
+            openImportZipPrompt(it.path);
+          }
+        };
+        box.appendChild(row);
+      });
+    } else {
+      const dirs = await invoke("list_directories", { path: target });
+      box.innerHTML = "";
+      if (!dirs.length) {
+        box.innerHTML = '<div class="modal-item"><small>Tidak ada subfolder. Ketuk "Pilih Folder" atau "+ Folder".</small></div>';
+        return;
+      }
+      dirs.forEach((d) => {
+        const row = document.createElement("div");
+        row.className = "browser-row";
+        row.innerHTML = `${SVG_FOLDER}<span>${esc(d.name)}</span>`;
+        row.onclick = () => loadBrowserDir(d.path);
+        box.appendChild(row);
+      });
     }
-    dirs.forEach((d) => {
-      const row = document.createElement("div");
-      row.className = "browser-row";
-      row.innerHTML = `${SVG_FOLDER}<span>${esc(d.name)}</span>`;
-      row.onclick = () => loadBrowserDir(d.path);
-      box.appendChild(row);
-    });
   } catch (err) {
     box.innerHTML = `<div class="modal-item"><small>${esc(String(err))}</small></div>`;
   }
@@ -1363,10 +2090,27 @@ async function loadBrowserDir(dir) {
 
 function openFolderBrowser(purpose) {
   browserPurpose = purpose;
-  document.getElementById("browser-title").textContent =
-    purpose === "pick_base" ? "Pilih Lokasi Induk" : "Open Folder";
+  const titleEl = document.getElementById("browser-title");
+  const selectBtn = document.getElementById("btn-select-browser");
+  if (purpose === "pick_base") {
+    titleEl.textContent = "Pilih Lokasi Induk";
+    selectBtn.textContent = "Pilih Folder";
+    selectBtn.classList.remove("hidden");
+  } else if (purpose === "pick_zip") {
+    titleEl.textContent = "Pilih File ZIP Proyek";
+    selectBtn.classList.add("hidden");
+  } else {
+    titleEl.textContent = "Open Folder";
+    selectBtn.textContent = "Pilih Folder";
+    selectBtn.classList.remove("hidden");
+  }
   renderBrowserShortcuts();
-  const start = purpose === "pick_base" ? projectBaseDir || storageStatus.primary_root : storageStatus.primary_root;
+  const start =
+    purpose === "pick_zip"
+      ? `${storageStatus.storage_base}/Download`
+      : purpose === "pick_base"
+      ? projectBaseDir || storageStatus.primary_root
+      : storageStatus.primary_root;
   openModal("browser-modal");
   loadBrowserDir(start);
 }
@@ -1385,6 +2129,15 @@ function openNewProjectModal() {
 
 /* Command Palette */
 const commands = [
+  { label: "Open Terminal", action: () => openBottomPanel("terminal") },
+  { label: "Open Output Log", action: () => openBottomPanel("log") },
+  { label: "Open Problems Panel", action: () => openBottomPanel("problems") },
+  { label: "Run Active File", action: () => runActiveFile() },
+  { label: "Setup Termux Bridge", action: () => openTermuxModal() },
+  { label: "Source Control (Git)", action: () => { if (workspaceRoot) { setDrawerTab("git"); toggleDrawer(true); } } },
+  { label: "GitHub Sync Config", action: () => openGitConfigModal() },
+  { label: "Export Project ZIP", action: () => openExportZipModal() },
+  { label: "Import ZIP Project", action: () => openFolderBrowser("pick_zip") },
   { label: "New Project Folder", action: () => openNewProjectModal() },
   { label: "Open Folder", action: () => openFolderBrowser("open") },
   { label: "Quick Open File", action: () => workspaceRoot && document.getElementById("btn-quick-open").click() },
@@ -1400,10 +2153,15 @@ const commands = [
   { label: "Select All", action: () => activePath && selectAll(editorView) },
   { label: "Fold All", action: () => activePath && foldAll(editorView) },
   { label: "Unfold All", action: () => activePath && unfoldAll(editorView) },
-  { label: "Toggle Word Wrap", action: () => { settings.wordWrap = !settings.wordWrap; saveSettings(); reconfigureEditorSettings(); } },
+  {
+    label: "Toggle Word Wrap",
+    action: () => {
+      settings.wordWrap = !settings.wordWrap;
+      saveSettings();
+      reconfigureEditorSettings();
+    },
+  },
   { label: "Preview HTML", action: () => activePath && openHtmlPreview() },
-  { label: "Open Problems Panel", action: () => openBottomPanel("problems") },
-  { label: "Open Output Panel", action: () => openBottomPanel("log") },
   { label: "Editor Settings", action: () => openModal("settings-modal") },
   { label: "Back to Welcome", action: () => showWelcomeView() },
 ];
@@ -1466,7 +2224,8 @@ function setupAccessoryBar() {
 function bindEvents() {
   [
     "search-modal", "quick-open-modal", "palette-modal", "project-modal",
-    "browser-modal", "entry-modal", "action-modal", "settings-modal", "preview-modal",
+    "browser-modal", "entry-modal", "action-modal", "settings-modal",
+    "termux-modal", "git-config-modal", "preview-modal",
   ].forEach((id) => {
     const m = document.getElementById(id);
     m.addEventListener("click", (e) => {
@@ -1484,6 +2243,7 @@ function bindEvents() {
   document.getElementById("drawer-backdrop").onclick = () => toggleDrawer(false);
   document.getElementById("btn-save").onclick = () => saveActiveFile(false);
   document.getElementById("btn-search").onclick = () => openSearchModal("");
+  document.getElementById("btn-run-code").onclick = () => runActiveFile();
   document.getElementById("btn-preview-html").onclick = () => openHtmlPreview();
   document.getElementById("btn-settings").onclick = () => openModal("settings-modal");
   document.getElementById("btn-quick-open").onclick = () => {
@@ -1509,18 +2269,29 @@ function bindEvents() {
   };
   document.getElementById("btn-welcome-new").onclick = () => openNewProjectModal();
   document.getElementById("btn-welcome-open").onclick = () => openFolderBrowser("open");
+  document.getElementById("btn-welcome-import-zip").onclick = () => openFolderBrowser("pick_zip");
   document.getElementById("btn-welcome-settings").onclick = () => openModal("settings-modal");
 
-  // Workspace controls
+  // Drawer Switcher & Files
+  document.getElementById("drawer-tab-files").onclick = () => setDrawerTab("files");
+  document.getElementById("drawer-tab-git").onclick = () => setDrawerTab("git");
   document.getElementById("btn-tab-menu").onclick = () => openTabMenu();
   document.getElementById("btn-empty-explorer").onclick = () => toggleDrawer(true);
   document.getElementById("btn-empty-newfile").onclick = () => openCreateFileModal(workspaceRoot);
   document.getElementById("btn-new-file").onclick = () => openCreateFileModal(selectedDir || workspaceRoot);
   document.getElementById("btn-new-dir").onclick = () => openCreateDirModal(selectedDir || workspaceRoot);
-  document.getElementById("btn-drawer-refresh").onclick = () => { refreshFiles(); showToast("Diperbarui"); };
-  document.getElementById("btn-switch-workspace").onclick = () => { toggleDrawer(false); openFolderBrowser("open"); };
+  document.getElementById("btn-drawer-refresh").onclick = () => {
+    refreshFiles();
+    showToast("Diperbarui");
+  };
+  document.getElementById("btn-switch-workspace").onclick = () => {
+    toggleDrawer(false);
+    openFolderBrowser("open");
+  };
   document.getElementById("btn-go-welcome").onclick = () => showWelcomeView();
-  document.getElementById("drawer-ws-path").onclick = () => workspaceRoot && copyText(workspaceRoot);
+  document.getElementById("btn-export-zip").onclick = () => openExportZipModal();
+  document.getElementById("drawer-ws-path").onclick = () =>
+    workspaceRoot && copyText(workspaceRoot, "Path disalin");
   document.getElementById("tree-root-row").onclick = () => {
     selectedDir = workspaceRoot;
     updateTargetDirBar();
@@ -1532,25 +2303,158 @@ function bindEvents() {
     renderTree();
   };
 
-  // Bottom Panel & Statusbar
-  document.getElementById("btn-problems-toggle").onclick = () => {
-    const bp = document.getElementById("bottom-panel");
-    if (!bp.classList.contains("hidden") && panelTab === "problems") {
-      bp.classList.add("hidden");
-    } else {
-      openBottomPanel("problems");
-    }
+  // Git Pane
+  document.getElementById("btn-git-config").onclick = () => openGitConfigModal();
+  document.getElementById("btn-git-refresh").onclick = () => scanGitStatus();
+  document.getElementById("btn-git-push").onclick = () => pushGitChanges();
+  document.getElementById("btn-git-pull").onclick = () => pullFromGitHub();
+  document.getElementById("btn-close-git-cfg").onclick = () => closeModal("git-config-modal");
+  document.getElementById("btn-cancel-git-cfg").onclick = () => closeModal("git-config-modal");
+  document.getElementById("btn-save-git-cfg").onclick = () => {
+    gitConfig = {
+      repo: cleanRepoSlug(document.getElementById("git-cfg-repo").value),
+      branch: document.getElementById("git-cfg-branch").value.trim() || "main",
+      token: document.getElementById("git-cfg-token").value.trim(),
+    };
+    saveGitConfigForWorkspace();
+    closeModal("git-config-modal");
+    showToast("Konfigurasi GitHub disimpan");
+    if (gitConfig.repo) scanGitStatus();
   };
+
+  // Bottom Panel & Statusbar
+  document.getElementById("btn-problems-toggle").onclick = () => toggleBottomPanelTab("problems");
+  document.getElementById("btn-terminal-toggle").onclick = () => toggleBottomPanelTab("terminal");
+  document.getElementById("btn-output-toggle").onclick = () => toggleBottomPanelTab("log");
+  document.getElementById("tab-btn-terminal").onclick = () => setPanelTab("terminal");
   document.getElementById("tab-btn-problems").onclick = () => setPanelTab("problems");
   document.getElementById("tab-btn-log").onclick = () => setPanelTab("log");
-  document.getElementById("btn-close-panel").onclick = () => document.getElementById("bottom-panel").classList.add("hidden");
-  document.getElementById("btn-copy-ws-path").onclick = () => workspaceRoot && copyText(workspaceRoot);
+  document.getElementById("btn-close-panel").onclick = () => {
+    document.getElementById("bottom-panel").classList.add("hidden");
+    syncStatusPanelHighlights();
+  };
+  document.getElementById("btn-copy-ws-path").onclick = () =>
+    workspaceRoot && copyText(workspaceRoot, "Path disalin");
   document.getElementById("btn-goto-line").onclick = () => openGoToLineModal();
   document.getElementById("btn-wrap-toggle").onclick = () => {
     settings.wordWrap = !settings.wordWrap;
     saveSettings();
     reconfigureEditorSettings();
     showToast(settings.wordWrap ? "Word Wrap aktif" : "Word Wrap nonaktif");
+  };
+
+  // Terminal Events
+  document.getElementById("btn-term-mode-local").onclick = () => {
+    termMode = "local";
+    localStorage.setItem(TERM_MODE_KEY, termMode);
+    updateTermUI();
+    appendTermMeta("Mode: Local (/system/bin/sh)", "meta");
+  };
+  document.getElementById("btn-term-mode-termux").onclick = () => {
+    termMode = "termux";
+    localStorage.setItem(TERM_MODE_KEY, termMode);
+    updateTermUI();
+    checkTermuxBridgeSilent();
+    appendTermMeta("Mode: Termux Bridge (" + termuxConfig.url + ")", "meta");
+  };
+  document.getElementById("btn-termux-setup").onclick = () => openTermuxModal();
+  document.getElementById("btn-term-stop").onclick = async () => {
+    if (termMode === "local") {
+      await invoke("stop_shell_command");
+      showToast("Menghentikan perintah...");
+    } else {
+      showToast("Stop hanya mendukung mode Local (Termux timeout 60 detik)");
+    }
+  };
+  document.getElementById("btn-term-clear").onclick = () => {
+    document.getElementById("term-output").innerHTML = "";
+  };
+  document.querySelectorAll("#term-chips button").forEach((b) => {
+    b.onclick = () => executeTermCommand(b.dataset.cmd);
+  });
+  const termInput = document.getElementById("term-input");
+  const submitTerm = () => {
+    const val = termInput.value;
+    termInput.value = "";
+    executeTermCommand(val);
+  };
+  document.getElementById("btn-term-send").onclick = submitTerm;
+  termInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitTerm();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (termHistIdx > 0) {
+        termHistIdx--;
+        termInput.value = termHistory[termHistIdx] || "";
+      }
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (termHistIdx < termHistory.length - 1) {
+        termHistIdx++;
+        termInput.value = termHistory[termHistIdx] || "";
+      } else {
+        termHistIdx = termHistory.length;
+        termInput.value = "";
+      }
+    }
+  });
+  document.getElementById("btn-term-prev").onclick = () => {
+    if (termHistIdx > 0) {
+      termHistIdx--;
+      termInput.value = termHistory[termHistIdx] || "";
+    }
+  };
+  document.getElementById("btn-term-next").onclick = () => {
+    if (termHistIdx < termHistory.length - 1) {
+      termHistIdx++;
+      termInput.value = termHistory[termHistIdx] || "";
+    } else {
+      termHistIdx = termHistory.length;
+      termInput.value = "";
+    }
+  };
+
+  // Termux Setup Modal
+  document.getElementById("btn-close-termux").onclick = () => closeModal("termux-modal");
+  document.getElementById("termux-token").addEventListener("input", updateBridgeCmdPreview);
+  document.getElementById("btn-save-bridge-script").onclick = async () => {
+    try {
+      const saved = await invoke("save_termux_bridge_script", { destDir: storageStatus.primary_root });
+      const tok = document.getElementById("termux-token").value.trim();
+      const cmd = tok ? `ADCODE_TOKEN=${tok} python3 ${saved}` : `python3 ${saved}`;
+      document.getElementById("termux-cmd-preview").textContent = cmd;
+      showToast("adcode_bridge.py tersimpan!");
+    } catch (err) {
+      showToast(`Gagal simpan skrip: ${err}`);
+    }
+  };
+  document.getElementById("btn-copy-bridge-cmd").onclick = () => {
+    copyText(document.getElementById("termux-cmd-preview").textContent, "Perintah disalin");
+  };
+  document.getElementById("btn-test-termux").onclick = async () => {
+    termuxConfig.url = document.getElementById("termux-url").value.trim() || "http://127.0.0.1:7878";
+    termuxConfig.token = document.getElementById("termux-token").value.trim();
+    saveTermuxConfig();
+    const stEl = document.getElementById("termux-conn-status");
+    stEl.textContent = "Status: Mengecek koneksi...";
+    try {
+      const res = await invoke("check_termux_bridge", {
+        url: termuxConfig.url,
+        token: termuxConfig.token,
+      });
+      bridgeOnline = true;
+      stEl.textContent = `Status: Terhubung (${res})`;
+      termMode = "termux";
+      localStorage.setItem(TERM_MODE_KEY, termMode);
+      updateTermUI();
+      showToast("Termux Bridge terhubung!");
+    } catch (err) {
+      bridgeOnline = false;
+      stEl.textContent = `Status: Gagal (${err})`;
+      updateTermUI();
+    }
   };
 
   // Search modal
@@ -1612,7 +2516,7 @@ function bindEvents() {
     }
   };
 
-  // Folder browser
+  // Folder / ZIP browser
   document.getElementById("btn-close-browser").onclick = () => closeModal("browser-modal");
   document.getElementById("btn-cancel-browser").onclick = () => closeModal("browser-modal");
   document.getElementById("btn-browser-up").onclick = () => loadBrowserDir(parentPath(browserCurrentPath));
@@ -1636,7 +2540,7 @@ function bindEvents() {
     if (browserPurpose === "pick_base") {
       projectBaseDir = browserCurrentPath;
       document.getElementById("project-base-preview").textContent = projectBaseDir;
-    } else {
+    } else if (browserPurpose === "open") {
       await openWorkspace(browserCurrentPath);
     }
   };
@@ -1644,7 +2548,7 @@ function bindEvents() {
   // Entry modal & action sheet
   document.getElementById("btn-close-entry").onclick = () => closeModal("entry-modal");
   document.getElementById("btn-cancel-entry").onclick = () => closeModal("entry-modal");
-  document.getElementById("btn-submit-entry").onclick = async () => {
+  const submitEntry = async () => {
     if (!entryModalConfig) return;
     const val = document.getElementById("entry-modal-input").value.trim();
     try {
@@ -1654,6 +2558,13 @@ function bindEvents() {
       showToast(`Gagal: ${err}`);
     }
   };
+  document.getElementById("btn-submit-entry").onclick = submitEntry;
+  document.getElementById("entry-modal-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitEntry();
+    }
+  });
   document.getElementById("btn-close-action").onclick = () => closeModal("action-modal");
 
   // Settings
@@ -1692,6 +2603,9 @@ async function init() {
   setupAccessoryBar();
   bindEvents();
   await refreshStorageStatus();
+  updateTermUI();
+  appendTermMeta("AdCode Terminal siap. Mode Local jalan offline; pilih Termux + Bridge untuk python3/node/cargo/git.", "meta");
+  checkTermuxBridgeSilent();
   showWelcomeView();
 }
 

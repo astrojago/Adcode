@@ -15,6 +15,9 @@
   --danger-bg: rgba(241, 76, 76, 0.14);
   --warn: #cca700;
   --warn-bg: rgba(204, 167, 0, 0.14);
+  --ok: #73c991;
+  --git-m: #e2c08d;
+  --git-u: #73c991;
   --editor-font-size: 13.5px;
 }
 
@@ -35,6 +38,9 @@
   --danger-bg: rgba(229, 20, 0, 0.1);
   --warn: #bf8803;
   --warn-bg: rgba(191, 136, 3, 0.12);
+  --ok: #107c10;
+  --git-m: #895503;
+  --git-u: #00703c;
 }
 
 * {
@@ -155,7 +161,7 @@ svg {
   color: #ffffff;
 }
 
-/* Welcome View (flat VS Code style) */
+/* Welcome View */
 .welcome-view {
   flex: 1;
   min-height: 0;
@@ -425,7 +431,6 @@ svg {
   -webkit-overflow-scrolling: touch;
 }
 
-/* Error highlight & squiggles */
 .cm-lintRange-error {
   text-decoration: wavy underline var(--danger) !important;
   text-decoration-thickness: 1.5px !important;
@@ -502,7 +507,7 @@ svg {
 
 /* Bottom Panel */
 .bottom-panel {
-  height: 165px;
+  height: 215px;
   display: flex;
   flex-direction: column;
   background: var(--side);
@@ -531,14 +536,14 @@ svg {
   background: none;
   border: none;
   border-bottom: 1px solid transparent;
-  padding: 0 8px;
-  font-size: 11px;
+  padding: 0 7px;
+  font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.4px;
   color: var(--muted);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   cursor: pointer;
 }
 
@@ -574,6 +579,196 @@ svg {
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* Terminal Pane */
+.terminal-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.term-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  background: var(--elev);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.term-modes,
+.term-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.term-mode {
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.term-mode.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.status-dot.online {
+  background: var(--ok);
+}
+
+.status-dot.offline {
+  background: var(--danger);
+}
+
+.term-cwd {
+  padding: 2px 8px;
+  font-family: monospace;
+  font-size: 10.5px;
+  color: var(--accent-text);
+  background: var(--side);
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.term-output {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 8px;
+  font-family: "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.term-line.cmd {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.term-line.err {
+  color: var(--danger);
+}
+
+.term-line.meta {
+  color: var(--muted);
+}
+
+.term-err-link {
+  color: var(--danger);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.term-chips {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 4px 6px;
+  border-top: 1px solid var(--border);
+  background: var(--side);
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+.term-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.term-chips button {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  background: var(--elev);
+  color: var(--text);
+  font-family: monospace;
+  font-size: 10.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.term-input-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: var(--side);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.term-prompt {
+  font-family: monospace;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent-text);
+  padding-left: 2px;
+}
+
+.term-input-row input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--text-strong);
+  font-family: monospace;
+  font-size: 12px;
+  outline: none;
+}
+
+.term-nav-btn {
+  width: 26px;
+  height: 28px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--elev);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.term-send-btn {
+  height: 28px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 3px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .problem-row {
@@ -646,18 +841,20 @@ svg {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 8px;
+  padding: 0 6px;
   font-size: 11px;
   background: var(--accent);
   color: #ffffff;
   flex-shrink: 0;
+  gap: 6px;
 }
 
 .status-left,
 .status-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
+  min-width: 0;
 }
 
 .status-item {
@@ -666,20 +863,24 @@ svg {
   color: #ffffff;
   font-size: 11px;
   height: 24px;
-  padding: 0 4px;
+  padding: 0 5px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.status-item.has-err {
-  background: rgba(0, 0, 0, 0.2);
+.status-item.has-err,
+.status-item.active {
+  background: rgba(0, 0, 0, 0.22);
   font-weight: 600;
 }
 
 .status-label {
   font-size: 11px;
+  white-space: nowrap;
+  padding-left: 2px;
 }
 
-/* Explorer Drawer */
+/* Explorer & Git Drawer */
 .backdrop {
   position: fixed;
   inset: 0;
@@ -708,7 +909,7 @@ svg {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 8px 6px 6px 12px;
+  padding: 8px 6px 6px 10px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -717,12 +918,45 @@ svg {
   flex: 1;
 }
 
-.drawer-eyebrow {
-  display: block;
+.drawer-switcher {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.drawer-tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 2px 0;
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.6px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
   color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.drawer-tab.active {
+  color: var(--text-strong);
+  border-bottom-color: var(--accent);
+}
+
+.git-pill {
+  font-size: 9.5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.drawer-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .path-copy-btn {
@@ -738,7 +972,7 @@ svg {
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
-  margin-top: 1px;
+  margin-top: 2px;
 }
 
 .drawer-toolbar {
@@ -865,6 +1099,14 @@ svg {
   color: var(--danger);
 }
 
+.tree-row.git-m .tree-label {
+  color: var(--git-m);
+}
+
+.tree-row.git-u .tree-label {
+  color: var(--git-u);
+}
+
 .tree-main {
   flex: 1;
   min-width: 0;
@@ -907,6 +1149,22 @@ svg {
 
 .tree-row.is-dir .tree-label {
   font-weight: 500;
+}
+
+.git-badge-inline {
+  font-size: 10px;
+  font-weight: 700;
+  font-family: monospace;
+  padding-right: 4px;
+  margin-left: auto;
+}
+
+.git-badge-inline.M {
+  color: var(--git-m);
+}
+
+.git-badge-inline.U {
+  color: var(--git-u);
 }
 
 .err-count {
@@ -956,13 +1214,86 @@ svg {
   color: var(--muted);
 }
 
+/* Git Pane */
+.git-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.git-repo-label {
+  font-size: 11px;
+  font-family: monospace;
+  color: var(--accent-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.git-status-msg {
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--elev);
+  border-bottom: 1px solid var(--border);
+}
+
+.git-commit-box {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.git-commit-box input {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text-strong);
+  font-size: 12px;
+  outline: none;
+}
+
+.git-change-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.git-change-row:active {
+  background: var(--hover);
+}
+
+.git-change-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
 .drawer-footer {
-  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
   border-top: 1px solid var(--border);
 }
 
 .footer-link {
-  width: 100%;
   background: none;
   border: none;
   color: var(--muted);
@@ -1093,7 +1424,8 @@ svg {
   align-items: center;
 }
 
-.modal-card input[type="text"] {
+.modal-card input[type="text"],
+.modal-card input[type="password"] {
   width: 100%;
   height: 36px;
   padding: 0 34px 0 10px;
@@ -1105,7 +1437,8 @@ svg {
   outline: none;
 }
 
-.modal-card input[type="text"]:focus {
+.modal-card input[type="text"]:focus,
+.modal-card input[type="password"]:focus {
   border-color: var(--accent);
 }
 
@@ -1218,11 +1551,16 @@ svg {
   cursor: pointer;
 }
 
+.browser-row.is-zip {
+  color: var(--accent-text);
+}
+
 .browser-row:active {
   background: var(--hover);
 }
 
-.path-picker-row {
+.path-picker-row,
+.code-copy-box {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1232,7 +1570,8 @@ svg {
   background: var(--bg);
 }
 
-.path-preview {
+.path-preview,
+.code-copy-box code {
   flex: 1;
   min-width: 0;
   font-family: monospace;
@@ -1357,6 +1696,10 @@ svg {
   color: var(--text-strong);
   border-color: var(--border-strong);
   font-size: 11px;
+}
+
+.mini-btn.danger-txt {
+  color: var(--danger);
 }
 
 .full-btn {
