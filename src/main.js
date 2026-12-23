@@ -1605,7 +1605,44 @@ function renderTabs() {
   }
 }
 
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg|ico)$/i;
+const BINARY_EXT_RE = /\.(zip|apk|deb|tar|gz|7z|rar|wasm|bin|exe|so|pdf|mp3|mp4|wav|ogg|ttf|woff2?)$/i;
+
+async function showImagePreviewModal(path, name) {
+  try {
+    const ext = (name.split(".").pop() || "png").toLowerCase();
+    const mime = ext === "svg" ? "image/svg+xml" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "image/" + ext;
+    const b64 = await invoke("read_file_base64", { path });
+    const old = document.getElementById("adcode-img-preview-overlay");
+    if (old) old.remove();
+    const ov = document.createElement("div");
+    ov.id = "adcode-img-preview-overlay";
+    ov.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.88);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;";
+    ov.innerHTML = `
+      <div style="color:#e2e8f0;font-size:13px;margin-bottom:10px;display:flex;gap:12px;align-items:center;">
+        <span>${name}</span>
+        <button id="adcode-img-close" style="background:#334155;color:#fff;border:none;border-radius:6px;padding:4px 10px;cursor:pointer;">Tutup</button>
+      </div>
+      <img src="data:${mime};base64,${b64}" style="max-width:92vw;max-height:78vh;border-radius:8px;box-shadow:0 8px 30px rgba(0,0,0,0.45);background:#0f172a;" />
+    `;
+    document.body.appendChild(ov);
+    ov.querySelector("#adcode-img-close").onclick = () => ov.remove();
+    ov.onclick = (e) => { if (e.target === ov) ov.remove(); };
+  } catch (err) {
+    alert("Gagal memuat gambar: " + err);
+  }
+}
+
 async function openFile(path, name, silentSwitch = false) {
+  if (IMAGE_EXT_RE.test(name)) {
+    await showImagePreviewModal(path, name);
+    return;
+  }
+  if (BINARY_EXT_RE.test(name)) {
+    alert("File biner (" + name + ") tidak bisa dibuka di editor teks.");
+    return;
+  }
   const p = normPath(path);
   if (tabs.has(p)) {
     if (!silentSwitch) switchTab(p);

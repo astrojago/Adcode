@@ -1131,7 +1131,8 @@ fn rd_u32(buf: &[u8], off: usize) -> u32 {
 }
 
 #[tauri::command]
-fn import_project_zip(zip_path: String, dest_dir: String) -> Result<ZipImportResult, String> {
+fn import_project_zip,
+            start_live_server(zip_path: String, dest_dir: String) -> Result<ZipImportResult, String> {
     let data = fs::read(&zip_path).map_err(|e| format!("Gagal membaca ZIP: {e}"))?;
     if data.len() < 22 {
         return Err("File ZIP rusak atau kosong".into());
@@ -1228,6 +1229,102 @@ fn import_project_zip(zip_path: String, dest_dir: String) -> Result<ZipImportRes
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+
+fn mime_for_ext(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        "wasm" => "application/wasm",
+        _ => "application/octet-stream",
+    }
+}
+
+#[tauri::command]
+fn start_live_server(root: String) -> Result<String, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+
+    let root_path = PathBuf::from(&root);
+    if !root_path.is_dir() {
+        return Err("Folder workspace tidak valid.".into());
+    }
+    let root_canon = root_path.canonicalize().map_err(|e| e.to_string())?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut reader = BufReader::new(match stream.try_clone() {
+                Ok(s) => s,
+                Err(_) => continue,
+            });
+            let mut req_line = String::new();
+            if reader.read_line(&mut req_line).is_err() {
+                continue;
+            }
+            let raw_path = req_line.split_whitespace().nth(1).unwrap_or("/");
+            let clean_path = raw_path.split('?').next().unwrap_or("/").trim_start_matches('/');
+            let rel = if clean_path.is_empty() { "index.html" } else { clean_path };
+            if rel.contains("..") {
+                let _ = write!(stream, "HTTP/1.1 403 Forbidden
+Content-Length: 9
+
+Forbidden");
+                continue;
+            }
+            let target = root_canon.join(rel);
+            let resolved = if target.is_dir() { target.join("index.html") } else { target };
+            match resolved.canonicalize() {
+                Ok(c) if c.starts_with(&root_canon) && c.is_file() => {
+                    match std::fs::read(&c) {
+                        Ok(body) => {
+                            let mime = mime_for_ext(&c);
+                            let header = format!(
+                                "HTTP/1.1 200 OK
+Content-Type: {}
+Content-Length: {}
+Cache-Control: no-cache
+Connection: close
+
+",
+                                mime,
+                                body.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                            let _ = stream.write_all(&body);
+                        }
+                        Err(_) => {
+                            let _ = write!(stream, "HTTP/1.1 500 Internal Server Error
+Content-Length: 5
+
+Error");
+                        }
+                    }
+                }
+                _ => {
+                    let _ = write!(stream, "HTTP/1.1 404 Not Found
+Content-Length: 9
+
+Not Found");
+                }
+            }
+        }
+    });
+
+    Ok(format!("http://127.0.0.1:{}", port))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(ShellState::default())
