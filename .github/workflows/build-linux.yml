@@ -10,6 +10,9 @@ on:
       - "src-tauri/**"
       - "index.html"
       - "package.json"
+      - "package-lock.json"
+      - "vite.config.ts"
+      - "tsconfig.json"
       - ".github/workflows/build-linux.yml"
 
 jobs:
@@ -22,7 +25,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: "22"
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -43,10 +46,10 @@ jobs:
             libssl-dev
 
       - name: Install npm dependencies
-        run: npm install
+        run: npm install --include=dev
 
       - name: Build Tauri Linux (.deb)
-        run: npx tauri build --bundles deb
+        run: npm run tauri -- build --bundles deb
 
       - name: Upload Linux .deb & binary
         uses: actions/upload-artifact@v4
@@ -61,7 +64,7 @@ jobs:
         env:
           NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: npx tauri build --bundles appimage
+        run: npm run tauri -- build --bundles appimage
 
       - name: Upload Linux AppImage
         if: success()
