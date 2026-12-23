@@ -1799,3 +1799,28 @@ svg {
 [data-platform="linux"] #btn-termux-setup {
   display: none;
 }
+
+/* === AdCode 0.6.0: Desktop docked explorer (Linux) vs overlay drawer (Mobile) === */
+@media (min-width: 768px) {
+  .drawer {
+    position: relative !important;
+    inset: auto !important;
+    top: auto !important;
+    bottom: auto !important;
+    left: auto !important;
+    width: 240px !important;
+    max-width: 260px !important;
+    height: 100% !important;
+    flex-shrink: 0 !important;
+    transform: none !important;
+    box-shadow: none !important;
+    border-right: 1px solid rgba(148, 163, 184, 0.18);
+    z-index: 5 !important;
+  }
+  .drawer.hidden {
+    display: none !important;
+  }
+  #drawer-backdrop {
+    display: none !important;
+  }
+}

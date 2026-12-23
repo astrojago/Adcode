@@ -10,6 +10,7 @@ on:
       - "src-tauri/**"
       - "index.html"
       - "package.json"
+      - "vite.config.js"
       - ".github/workflows/build-linux.yml"
 
 jobs:
@@ -22,7 +23,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: "22"
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable

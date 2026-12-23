@@ -1292,9 +1292,12 @@ function toggleDrawer(open) {
     return;
   }
   const drawer = document.getElementById("explorer-drawer");
+  const isDesktop = window.innerWidth >= 768;
+  // Di desktop (>=768px), jangan sembunyikan otomatis kecuali dipaksa manual (forceManual)
   const show = open ?? drawer.classList.contains("hidden");
+  if (isDesktop && open === false && arguments[1] !== true) return;
   drawer.classList.toggle("hidden", !show);
-  document.getElementById("drawer-backdrop").classList.toggle("hidden", !show);
+  document.getElementById("drawer-backdrop").classList.toggle("hidden", isDesktop || !show);
   if (show) updateTargetDirBar();
 }
 
@@ -2320,7 +2323,7 @@ function bindEvents() {
 
   // Topbar
   document.getElementById("btn-explorer").onclick = () => toggleDrawer();
-  document.getElementById("btn-close-drawer").onclick = () => toggleDrawer(false);
+  document.getElementById("btn-close-drawer").onclick = () => toggleDrawer(false, true);
   document.getElementById("drawer-backdrop").onclick = () => toggleDrawer(false);
   document.getElementById("btn-save").onclick = () => saveActiveFile(false);
   document.getElementById("btn-search").onclick = () => openSearchModal("");
@@ -2696,3 +2699,22 @@ async function init() {
 }
 
 init();
+
+// Auto-dock explorer on Linux/Desktop (>= 768px)
+(function initDesktopExplorer() {
+  const syncExplorer = () => {
+    const drawer = document.getElementById("explorer-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
+    if (!drawer || !backdrop) return;
+    if (window.innerWidth >= 768) {
+      drawer.classList.remove("hidden");
+      backdrop.classList.add("hidden");
+    }
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", syncExplorer);
+  } else {
+    syncExplorer();
+  }
+  window.addEventListener("resize", syncExplorer);
+})();
