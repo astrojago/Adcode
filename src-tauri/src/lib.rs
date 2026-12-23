@@ -1226,9 +1226,6 @@ fn import_project_zip(zip_path: String, dest_dir: String) -> Result<ZipImportRes
         file_count,
     })
 }
-
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-
 fn mime_for_ext(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
@@ -1324,6 +1321,8 @@ Not Found");
     Ok(format!("http://127.0.0.1:{}", port))
 }
 
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(ShellState::default())
@@ -1349,7 +1348,7 @@ pub fn run() {
             save_termux_bridge_script,
             compute_git_blobs,
             export_project_zip,
-            import_project_zip
+            import_project_zip,
             start_live_server,
         ])
         .run(tauri::generate_context!())
