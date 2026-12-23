@@ -1,0 +1,277 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-vs-bg: var(--vs-bg);
+  --color-vs-editor: var(--vs-editor-bg);
+  --color-vs-sidebar: var(--vs-sidebar);
+  --color-vs-activity: var(--vs-activity);
+  --color-vs-title: var(--vs-title);
+  --color-vs-status: var(--vs-status);
+  --color-vs-tab: var(--vs-tab-bg);
+  --color-vs-border: var(--vs-border);
+  --color-vs-fg: var(--vs-fg);
+  --color-vs-dim: var(--vs-fg-dim);
+  --color-vs-hover: var(--vs-list-hover);
+  --color-vs-active: var(--vs-list-active);
+  --color-vs-input: var(--vs-input-bg);
+  --color-vs-widget: var(--vs-widget-bg);
+  --color-vs-accent: var(--vs-accent);
+  --color-vs-btn2: var(--vs-btn-secondary);
+  --color-vs-err: var(--vs-err);
+  --color-vs-warn: var(--vs-warn);
+  --color-vs-ok: var(--vs-ok);
+  --font-mono: var(--vs-mono);
+}
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --vs-bg: #1e1e1e;
+  --vs-editor-bg: #1e1e1e;
+  --vs-editor-fg: #d4d4d4;
+  --vs-sidebar: #252526;
+  --vs-activity: #333333;
+  --vs-activity-fg: #ffffff;
+  --vs-activity-dim: #858585;
+  --vs-title: #3c3c3c;
+  --vs-status: #007acc;
+  --vs-tab-bg: #2d2d2d;
+  --vs-border: #3c3c3c;
+  --vs-fg: #cccccc;
+  --vs-fg-dim: #8b8b8b;
+  --vs-list-hover: #2a2d2e;
+  --vs-list-active: #04395e;
+  --vs-list-active-fg: #ffffff;
+  --vs-input-bg: #3c3c3c;
+  --vs-widget-bg: #252526;
+  --vs-accent: #0e639c;
+  --vs-btn-secondary: #3a3d41;
+  --vs-selection: #264f78;
+  --vs-match: #3a3d41;
+  --vs-line-hl: #ffffff0a;
+  --vs-caret: #aeafad;
+  --vs-gutter-fg: #6e7681;
+  --vs-gutter-active: #c6c6c6;
+  --vs-bracket-bg: #0064001a;
+  --vs-bracket-border: #888888;
+  --vs-find-match: #515c6a;
+  --vs-find-active: #a8ac9455;
+  --vs-find-border: #74879f;
+  --vs-err: #f14c4c;
+  --vs-warn: #cca700;
+  --vs-ok: #89d185;
+  --vs-dir: #6cb6ff;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --vs-bg: #ffffff;
+  --vs-editor-bg: #ffffff;
+  --vs-editor-fg: #1f1f1f;
+  --vs-sidebar: #f3f3f3;
+  --vs-activity: #2c2c2c;
+  --vs-activity-fg: #ffffff;
+  --vs-activity-dim: #8e8e8e;
+  --vs-title: #dddddd;
+  --vs-status: #007acc;
+  --vs-tab-bg: #ececec;
+  --vs-border: #d4d4d4;
+  --vs-fg: #3b3b3b;
+  --vs-fg-dim: #737373;
+  --vs-list-hover: #e8e8e8;
+  --vs-list-active: #cce2f7;
+  --vs-list-active-fg: #000000;
+  --vs-input-bg: #ffffff;
+  --vs-widget-bg: #f8f8f8;
+  --vs-accent: #007acc;
+  --vs-btn-secondary: #e4e4e4;
+  --vs-selection: #add6ff;
+  --vs-match: #e5ebf1;
+  --vs-line-hl: #0000000a;
+  --vs-caret: #000000;
+  --vs-gutter-fg: #9aa0a6;
+  --vs-gutter-active: #171184;
+  --vs-bracket-bg: #0064001a;
+  --vs-bracket-border: #b9b9b9;
+  --vs-find-match: #ea5c0055;
+  --vs-find-active: #a8ac9455;
+  --vs-find-border: #ea5c00;
+  --vs-err: #e51400;
+  --vs-warn: #bf8803;
+  --vs-ok: #388a34;
+  --vs-dir: #0b5cad;
+}
+
+:root {
+  --vs-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+body {
+  background: var(--vs-bg);
+  color: var(--vs-fg);
+  font-family: -apple-system, "Segoe UI", system-ui, "Helvetica Neue", Roboto, sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+input {
+  font: inherit;
+}
+::selection {
+  background: var(--vs-selection);
+}
+
+/* scrollbar ala VS Code */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #79797966 transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #79797955;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #646464b3;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@keyframes vsflash {
+  0% {
+    background: #ffd33d55;
+  }
+  100% {
+    background: transparent;
+  }
+}
+@keyframes vsfade {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes vsslide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: none;
+  }
+}
+.anim-pop {
+  animation: vsfade 0.12s ease-out;
+}
+.anim-slide {
+  animation: vsslide 0.16s ease-out;
+}
+
+.vs-input {
+  background: var(--vs-input-bg);
+  color: var(--vs-fg);
+  border: 1px solid var(--vs-border);
+  border-radius: 3px;
+  padding: 4px 8px;
+  outline: none;
+  width: 100%;
+}
+.vs-input:focus {
+  border-color: #007fd4;
+}
+.vs-btn {
+  background: var(--vs-accent);
+  color: #fff;
+  border: 0;
+  border-radius: 3px;
+  padding: 5px 14px;
+}
+.vs-btn:hover {
+  filter: brightness(1.15);
+}
+.vs-btn.secondary {
+  background: var(--vs-btn-secondary);
+  color: var(--vs-fg);
+}
+.vs-btn.danger {
+  background: #c72e2e;
+}
+kbd {
+  font-family: var(--vs-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--vs-btn-secondary);
+  border: 1px solid var(--vs-border);
+}
+
+/* Terminal */
+.term-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+  min-height: 1.4em;
+}
+.term-prompt {
+  color: var(--vs-ok);
+}
+.term-dir {
+  color: var(--vs-dir);
+  font-weight: 600;
+}
+.term-err {
+  color: var(--vs-err);
+}
+.term-warn {
+  color: var(--vs-warn);
+}
+.term-info {
+  color: #3794ff;
+}
+.term-ok {
+  color: var(--vs-ok);
+}
+.term-dim {
+  color: var(--vs-fg-dim);
+}
+
+/* Preview markdown/HTML tidak digunakan; CodeMirror penyesuaian */
+.cm-editor {
+  height: 100%;
+}
+.cm-panels .cm-search label {
+  color: var(--vs-fg);
+}
+.cm-panels .cm-textfield {
+  min-width: 0;
+}
+.cm-panel.cm-search [name="close"] {
+  color: var(--vs-fg);
+  background: transparent !important;
+  font-size: 16px;
+}
+.cm-tooltip.cm-tooltip-autocomplete {
+  z-index: 60;
+}
+
+.safe-b {
+  padding-bottom: env(safe-area-inset-bottom);
+}

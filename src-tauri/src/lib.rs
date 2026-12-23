@@ -64,6 +64,16 @@ struct SearchHit {
     is_dir: bool,
 }
 
+#[derive(Serialize)]
+struct RegexHit {
+    rel_path: String,
+    path: String,
+    line: usize,
+    col: usize,
+    len: usize,
+    preview: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct ShellResult {
     stdout: String,
@@ -755,6 +765,86 @@ fn search_in_workspace(
     Ok(hits)
 }
 
+/// Pencarian teks cepat dengan dukungan regex, case-sensitive, dan whole-word.
+/// Menghormati .gitignore, melewati file biner/besar, dan berhenti di `max_results`.
+#[tauri::command]
+fn search_regex(
+    root: String,
+    query: String,
+    case_sensitive: bool,
+    whole_word: bool,
+    use_regex: bool,
+    max_results: Option<usize>,
+) -> Result<Vec<RegexHit>, String> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut pattern = if use_regex {
+        query.clone()
+    } else {
+        regex::escape(&query)
+    };
+    if whole_word {
+        pattern = format!(r"\b(?:{pattern})\b");
+    }
+    let re = regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!case_sensitive)
+        .size_limit(10 * 1024 * 1024)
+        .build()
+        .map_err(|e| format!("Regex tidak valid: {e}"))?;
+
+    let root_path = Path::new(&root);
+    if !root_path.is_dir() {
+        return Err(format!("Folder tidak ditemukan: {root}"));
+    }
+    let limit = max_results.unwrap_or(500).clamp(1, 5000);
+    let mut hits: Vec<RegexHit> = Vec::new();
+
+    let walker = WalkBuilder::new(root_path)
+        .hidden(false)
+        .git_ignore(true)
+        .max_depth(Some(12))
+        .filter_entry(|e| !is_ignored_name(&e.file_name().to_string_lossy()))
+        .build();
+
+    'outer: for entry in walker.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if path.metadata().map(|m| m.len() > 2_000_000).unwrap_or(true) {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(path) else {
+            continue; // biner / bukan UTF-8
+        };
+        let rel_path = path
+            .strip_prefix(root_path)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (idx, line) in content.lines().enumerate() {
+            for m in re.find_iter(line) {
+                if m.as_str().is_empty() {
+                    continue;
+                }
+                hits.push(RegexHit {
+                    rel_path: rel_path.clone(),
+                    path: norm(path),
+                    line: idx + 1,
+                    col: line[..m.start()].chars().count() + 1,
+                    len: m.as_str().chars().count(),
+                    preview: line.chars().take(240).collect(),
+                });
+                if hits.len() >= limit {
+                    break 'outer;
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
 #[tauri::command]
 async fn run_local_shell(
     cmd: String,
@@ -1246,6 +1336,7 @@ pub fn run() {
             delete_entry,
             rename_entry,
             search_in_workspace,
+            search_regex,
             run_local_shell,
             stop_shell_command,
             check_termux_bridge,
