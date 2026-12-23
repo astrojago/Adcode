@@ -1,0 +1,71 @@
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..0ae989f
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,6 @@
++node_modules
++dist
++src-tauri/target
++src-tauri/gen
++src-tauri/app-icon.png
++*.log
+diff --git a/package.json b/package.json
+index 2def7f9..f587d90 100644
+--- a/package.json
++++ b/package.json
+@@ -35,6 +35,7 @@
+   },
+   "devDependencies": {
+     "@tailwindcss/vite": "4.1.17",
++    "@tauri-apps/cli": "^2.13.1",
+     "@types/node": "22.19.17",
+     "@types/react": "19.2.7",
+     "@types/react-dom": "19.2.3",
+diff --git a/vite.config.js b/vite.config.js
+deleted file mode 100644
+index f5266f3..0000000
+--- a/vite.config.js
++++ /dev/null
+@@ -1,16 +0,0 @@
+-import { defineConfig } from "vite";
+-
+-export default defineConfig({
+-  clearScreen: false,
+-  server: {
+-    port: 5173,
+-    strictPort: true,
+-    watch: {
+-      ignored: ["**/src-tauri/**"],
+-    },
+-  },
+-  build: {
+-    outDir: "dist",
+-    emptyOutDir: true,
+-  },
+-});
+diff --git a/vite.config.ts b/vite.config.ts
+index 1f06afd..f261c7c 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -11,9 +11,20 @@ const __dirname = path.dirname(__filename);
+ // https://vite.dev/config/
+ export default defineConfig({
+   plugins: [react(), tailwindcss(), viteSingleFile()],
++  clearScreen: false,
+   resolve: {
+     alias: {
+       "@": path.resolve(__dirname, "src"),
+     },
+   },
++  // Dipakai `tauri dev` (devUrl di tauri.conf.json = http://localhost:5173)
++  server: {
++    port: 5173,
++    strictPort: true,
++    watch: { ignored: ["**/src-tauri/**"] },
++  },
++  build: {
++    outDir: "dist",
++    emptyOutDir: true,
++  },
+ });
