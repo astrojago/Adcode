@@ -1010,7 +1010,9 @@ async function scanGitStatus() {
     const localBlobs = await invoke("compute_git_blobs", { root: workspaceRoot });
     gitChanges = [];
     gitStatusMap = new Map();
+    const localPathSet = new Set();
     localBlobs.forEach((b) => {
+      localPathSet.add(b.rel_path);
       const rem = gitRemoteTreeMap.get(b.rel_path);
       if (!rem) {
         gitChanges.push({ rel_path: b.rel_path, status: "U", localSha: b.sha });
@@ -1020,13 +1022,21 @@ async function scanGitStatus() {
         gitStatusMap.set(b.rel_path, "M");
       }
     });
+    if (!isEmpty && gitRemoteTreeMap) {
+      gitRemoteTreeMap.forEach((rem, relPath) => {
+        if (!localPathSet.has(relPath)) {
+          gitChanges.push({ rel_path: relPath, status: "D", localSha: "" });
+          gitStatusMap.set(relPath, "D");
+        }
+      });
+    }
     gitChanges.sort((a, b) => a.rel_path.localeCompare(b.rel_path));
     if (isEmpty) {
       setGitStatusMsg(`Repo GitHub masih kosong (${gitChanges.length} file siap initial push).`);
     } else {
       setGitStatusMsg(
         gitChanges.length
-          ? `${gitChanges.length} file berubah/baru dibanding ${repo}@${branch}.`
+          ? `${gitChanges.length} file (baru/berubah/hapus) dibanding ${repo}@${branch}.`
           : `Sinkron dengan ${repo}@${branch}.`
       );
     }
@@ -1303,6 +1313,26 @@ function toggleDrawer(open) {
 
 async function openWorkspace(path) {
   const p = normPath(path);
+  // Guard folder induk agar sub-proyek tidak tercampur saat Git Push
+  const isParentRoot = p === "/storage/emulated/0/AdCode" || p === "/sdcard/AdCode";
+  if (isParentRoot && workspaceRoot !== p) {
+    const okParent = confirm(
+      "Peringatan: Ini folder induk AdCode.\n\nMembuka folder induk dapat mencampur semua sub-proyek saat Git Push.\nTetap buka folder ini?"
+    );
+    if (!okParent) return;
+  }
+  // Guard file belum disimpan (dirty) sebelum ganti workspace
+  if (workspaceRoot && workspaceRoot !== p) {
+    const dirtyTabs = [...tabs.values()].filter((t) => t.dirty);
+    if (dirtyTabs.length > 0) {
+      const saveFirst = confirm(
+        `Ada ${dirtyTabs.length} file belum disimpan.\n\nKlik OK untuk Simpan Semua lalu pindah folder, atau Batal untuk pindah tanpa menyimpan.`
+      );
+      if (saveFirst) {
+        await saveAllDirtyTabs();
+      }
+    }
+  }
   try {
     const list = await invoke("list_files", { root: p });
     workspaceRoot = p;
