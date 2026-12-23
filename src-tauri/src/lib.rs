@@ -1131,8 +1131,7 @@ fn rd_u32(buf: &[u8], off: usize) -> u32 {
 }
 
 #[tauri::command]
-fn import_project_zip,
-            start_live_server(zip_path: String, dest_dir: String) -> Result<ZipImportResult, String> {
+fn import_project_zip(zip_path: String, dest_dir: String) -> Result<ZipImportResult, String> {
     let data = fs::read(&zip_path).map_err(|e| format!("Gagal membaca ZIP: {e}"))?;
     if data.len() < 22 {
         return Err("File ZIP rusak atau kosong".into());
@@ -1351,6 +1350,7 @@ pub fn run() {
             compute_git_blobs,
             export_project_zip,
             import_project_zip
+            start_live_server,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
