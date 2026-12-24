@@ -1,39 +1,56 @@
 # AdCode
 
-Editor kode ringan bergaya VS Code untuk **Android** & **Linux** berbasis **Rust**, **Tauri v2**, dan **CodeMirror 6**.
+Editor kode ringan bergaya **VS Code Modern** untuk **Android** & **Linux** berbasis **Rust**, **Tauri v2**, dan **CodeMirror 6**.
 
-Dirancang khusus agar cepat, hemat RAM, dan responsif baik di HP Android maupun netbook/desktop Linux berspesifikasi rendah.
+Dirancang khusus agar tampil sekelas VS Code (Dark Modern & Light Modern) namun tetap sangat cepat, hemat RAM, dan responsif baik di HP Android maupun netbook/desktop Linux berspesifikasi rendah.
 
-## Fitur Utama & Optimasi Keringanan
-- **Ultra-Lightweight Architecture**:
-  - **Lazy Language Loading**: 20+ grammar bahasa (`Rust`, `Python`, `JS/TS/JSX/TSX`, `C/C++`, `Go`, `Java`, `Kotlin`, `Dart`, `C#`, `PHP`, `HTML`, `CSS`, `JSON`, `SQL`, `Markdown`, `XML/SVG`, `Shell`, `Ruby`, `Lua`, `YAML`, `TOML`) dimuat *on-demand* hanya saat file terkait dibuka.
-  - **Zero-Allocation Keystroke Check**: Pemeriksaan status *dirty* memakai struktur *immutable rope* (`Text.eq`) tanpa alokasi ulang string dokumen setiap ketikan.
-  - **Async Non-Blocking Rust Backend**: Pencarian proyek, pemindaian file, SHA-1 Git blob, dan kompresi/ekstraksi ZIP berjalan di *worker thread* (`spawn_blocking`) dengan pencocokan *ASCII case-insensitive* tanpa alokasi heap per baris.
-  - **Optimized Release Binary**: Profil rilis Cargo (`opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = true`, `panic = "abort"`).
-- **Workbench Responsif (Android & Linux)**:
-  - **Linux / Layar Lebar (`>= 768px`)**: Sidebar Explorer & Git *docked* di kiri editor (`Ctrl+B` untuk buka/tutup), *middle-click* tutup tab, *horizontal wheel* tab bar, dan panel bawah yang dapat digeser (*resizable*) atau diperbesar.
-  - **Android (`< 768px`)**: *Slide-over* Explorer yang otomatis menutup saat memilih file, ditambah *Accessory Keyboard Bar* untuk simbol koding cepat.
-- **Built-in Rust Live Server & Markdown Preview**:
-  - Mini HTTP server lokal (`127.0.0.1`) murni dengan `std::net` (satu *singleton listener* bebas kebocoran *thread*) untuk live preview proyek HTML/CSS/JS Module, ditambah preview Markdown bawaan tanpa library tambahan.
-- **Produktivitas ala VS Code**:
-  - **Quick Open & Go to Symbol**: `Ctrl+P` untuk cari file cepat, ketik `@` atau `Ctrl+Shift+O` untuk melompat ke fungsi/struct/class/heading, lengkap dengan navigasi keyboard (`↑`/`↓`/`Enter`).
-  - **Command Palette (`Ctrl+Shift+P`)**, **Search in Folder (`Ctrl+Shift+F`)**, **Format Document (`Shift+Alt+F`)**, **Go to Line (`Ctrl+G`)**, dan **Duplicate File**.
-  - **Integrated Terminal**: Shell Linux langsung di desktop, serta mode Local `/system/bin/sh` + **Termux Bridge** (lengkap dengan penghentian *process-group* pada tombol **Stop**) di Android.
-  - **GitHub Sync (Tanpa Git CLI)**: Deteksi file baru (`U`), berubah (`M`), dan terhapus (`D`) via SHA-1 Git Blob di Rust, serta Commit/Push/Pull langsung lewat GitHub Git Data API.
+## Tampilan & Fitur Baru Bergaya VS Code
+- **Tema VS Code "Dark Modern" & "Light Modern"**: Palet warna editor, syntax highlighting, status bar, tab strip, dan scrollbar tipis khas VS Code Modern tanpa library tema eksternal.
+- **Activity Bar & Command Center (Desktop/Linux `>= 768px`)**:
+  - **Activity Bar** di sisi kiri untuk berpindah cepat antara **Explorer**, **Search**, **Source Control (Git)**, **Outline**, **Run & Terminal**, **Command Palette**, dan **Settings**.
+  - **Command Center** di titlebar tengah untuk akses instan ke Quick Open (`Ctrl+P`), simbol (`@`), baris (`:baris`), maupun perintah (`>`).
+  - **2-Column Welcome Screen** lengkap dengan daftar *Recent Workspaces* dan kartu *Keyboard Shortcuts*.
+- **Badge Ikon Bahasa & Tab Interaktif**:
+  - Ikon tipe file berwarna (`RS`, `PY`, `JS`, `TS`, `<>`, `#`, `{}`, `MD`, `GO`, `C+`, `$`, dll.) berbasis CSS murni (0 font tambahan) di Explorer, Tab Bar, dan Quick Open.
+  - **Drag & Drop Reorder Tabs**, *middle-click* tutup tab, indikator *dirty dot* yang berubah menjadi tombol `×` saat *hover*, serta **Reopen Closed Tab (`Ctrl+Shift+T`)**.
+  - **Breadcrumbs Interaktif**: Klik segmen folder untuk membuka posisinya di Explorer, atau klik nama file untuk melompat ke simbol (`@`).
+- **Panel Outline & Explorer Tools**:
+  - Tab sidebar **OUTLINE** dengan filter real-time untuk melihat daftar fungsi, struct, class, konstanta, dan heading Markdown beserta nomor barisnya.
+  - Tombol **Collapse All Folders** dan **Reveal Active File** di toolbar Explorer.
+- **Fitur Produktivitas & Refactoring Baru**:
+  - **Search & Replace Lintas Proyek (Rust)**: Ganti teks di seluruh proyek atau subfolder terpilih secara instan dari modal Search (`replace_in_workspace`), otomatis menyegarkan tab yang terbuka.
+  - **Auto-Detect Local Git Info (Rust)**: Membaca `.git/HEAD` dan `.git/config` secara otomatis untuk menampilkan branch aktif (`⎇ branch`) di Status Bar dan mengisi slug repo GitHub tanpa konfigurasi manual.
+  - **Multi-Cursor & Manipulasi Baris**: `Ctrl+D` (*Select Next Occurrence*), `Alt+↑/↓` (*Move Line*), `Shift+Alt+↑/↓` (*Copy Line*), `Ctrl+Shift+K` (*Delete Line*), `Ctrl+/` (*Toggle Comment*).
+  - **Zen Mode (`Alt+Z`) & Zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`)**: Mode fokus layar penuh bebas distraksi dan pengaturan ukuran font cepat.
+  - **Status Bar Interaktif & Save Hooks**: Klik `Spaces: 2/4` untuk ganti indentasi, klik `LF/CRLF` untuk konversi akhir baris, info jumlah karakter terseleksi/multi-cursor, serta pengaturan *Trim Trailing Whitespace*, *Insert Final Newline*, dan *Render Whitespace*.
+
+## Arsitektur Ultra-Ringan
+- **Lazy Language Loading**: 20+ grammar bahasa dimuat *on-demand* hanya saat file dibuka.
+- **Zero-Allocation Keystroke Check**: Pemeriksaan status *dirty* menggunakan *immutable rope* (`Text.eq`) tanpa menyalin string dokumen setiap ketikan.
+- **Async Non-Blocking Rust Backend**: Operasi I/O dijalankan di *worker thread* (`spawn_blocking`) dengan profil rilis hemat ukuran (`opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = true`, `panic = "abort"`).
+- **Built-in Rust Live Server & Markdown Preview**: Mini HTTP server lokal (`std::net`) untuk live preview HTML/CSS/JS Module, serta preview Markdown bawaan.
 
 ## Pintasan Keyboard (Linux & Keyboard Fisik Android)
 | Pintasan | Aksi |
 | --- | --- |
-| `Ctrl+P` | Quick Open File |
-| `Ctrl+Shift+O` | Go to Symbol (`@`) di File Aktif |
+| `Ctrl+P` | Quick Open (`nama file`, `@simbol`, `:baris`, `>perintah`) |
 | `Ctrl+Shift+P` | Command Palette |
-| `Ctrl+Shift+F` | Cari Teks / File di Proyek |
-| `Ctrl+B` | Toggle Explorer Sidebar |
+| `Ctrl+Shift+O` | Go to Symbol (`@`) di File Aktif |
+| `Ctrl+Shift+F` | Search & Replace di Proyek |
+| `Ctrl+Shift+E` / `Ctrl+Shift+G` | Buka Explorer / Source Control |
+| `Ctrl+B` | Toggle Sidebar |
 | `` Ctrl+` `` | Toggle Integrated Terminal |
+| `Ctrl+Shift+T` | Buka Kembali Tab yang Ditutup (*Reopen Closed Tab*) |
+| `Ctrl+D` | Pilih Kemunculan Berikutnya (*Multi-Cursor*) |
+| `Alt+↑` / `Alt+↓` | Pindahkan Baris ke Atas / Bawah |
+| `Shift+Alt+↑` / `Shift+Alt+↓` | Duplikasi Baris ke Atas / Bawah |
+| `Ctrl+Shift+K` | Hapus Baris |
 | `Ctrl+S` / `Ctrl+Shift+S` | Simpan File / Simpan Semua Tab |
 | `Shift+Alt+F` | Format / Rapikan Dokumen |
 | `Ctrl+G` | Go to Line |
-| `Ctrl+W` / `Alt+W` | Tutup Tab Aktif |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Reset Zoom |
+| `Alt+Z` | Toggle Zen Mode |
+| `Ctrl+,` | Buka Pengaturan (*Settings*) |
 | `F5` | Jalankan File Aktif di Terminal |
 
 ## Unduhan

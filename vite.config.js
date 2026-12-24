@@ -25,8 +25,7 @@ export default defineConfig({
             id.includes("node_modules/@codemirror/commands/") ||
             id.includes("node_modules/@codemirror/search/") ||
             id.includes("node_modules/@codemirror/autocomplete/") ||
-            id.includes("node_modules/@codemirror/lint/") ||
-            id.includes("node_modules/@codemirror/theme-one-dark/")
+            id.includes("node_modules/@codemirror/lint/")
           ) {
             return "cm-core";
           }

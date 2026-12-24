@@ -106,6 +106,20 @@ struct ZipImportResult {
     file_count: usize,
 }
 
+#[derive(Serialize)]
+struct LocalGitInfo {
+    has_git: bool,
+    branch: String,
+    repo_slug: String,
+}
+
+#[derive(Serialize)]
+struct ReplaceResult {
+    files_changed: usize,
+    replacements: usize,
+    changed_paths: Vec<String>,
+}
+
 fn norm(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
     let trimmed = s.trim_end_matches('/');
@@ -1653,6 +1667,147 @@ fn start_live_server(
     Ok(format!("http://127.0.0.1:{port}"))
 }
 
+fn parse_github_slug_from_git_config(cfg_text: &str) -> String {
+    for raw_line in cfg_text.lines() {
+        let line = raw_line.trim();
+        let Some(rest) = line.strip_prefix("url") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(url) = rest.strip_prefix('=').map(str::trim) else {
+            continue;
+        };
+        let after_gh = if let Some(idx) = url.find("github.com/") {
+            &url[idx + "github.com/".len()..]
+        } else if let Some(idx) = url.find("github.com:") {
+            &url[idx + "github.com:".len()..]
+        } else {
+            continue;
+        };
+        let clean = after_gh
+            .trim_matches('/')
+            .strip_suffix(".git")
+            .unwrap_or(after_gh.trim_matches('/'));
+        if clean.split('/').count() == 2 && !clean.contains(' ') {
+            return clean.to_string();
+        }
+    }
+    String::new()
+}
+
+fn detect_local_git_info_sync(root: &str) -> LocalGitInfo {
+    let git_dir = Path::new(root).join(".git");
+    let head_path = git_dir.join("HEAD");
+    let Ok(head_raw) = fs::read_to_string(&head_path) else {
+        return LocalGitInfo {
+            has_git: false,
+            branch: String::new(),
+            repo_slug: String::new(),
+        };
+    };
+    let head = head_raw.trim();
+    let branch = if let Some(b) = head.strip_prefix("ref: refs/heads/") {
+        b.trim().to_string()
+    } else {
+        head.chars().take(7).collect()
+    };
+    let repo_slug = fs::read_to_string(git_dir.join("config"))
+        .map(|c| parse_github_slug_from_git_config(&c))
+        .unwrap_or_default();
+
+    LocalGitInfo {
+        has_git: true,
+        branch,
+        repo_slug,
+    }
+}
+
+#[tauri::command]
+fn detect_local_git_info(root: String) -> Result<LocalGitInfo, String> {
+    Ok(detect_local_git_info_sync(&root))
+}
+
+fn replace_in_workspace_sync(
+    root: &str,
+    scope_rel: &str,
+    query: &str,
+    replacement: &str,
+) -> Result<ReplaceResult, String> {
+    if query.is_empty() {
+        return Err("Kata kunci pencarian tidak boleh kosong".into());
+    }
+    let root_path = Path::new(root);
+    let search_root = if scope_rel.trim().is_empty() {
+        root_path.to_path_buf()
+    } else {
+        root_path.join(scope_rel.trim().trim_start_matches('/'))
+    };
+    if !search_root.exists() {
+        return Err("Folder cakupan tidak ditemukan".into());
+    }
+
+    let walker = WalkBuilder::new(&search_root)
+        .hidden(false)
+        .git_ignore(false)
+        .max_depth(Some(8))
+        .filter_entry(|e| !is_ignored_name(&e.file_name().to_string_lossy()))
+        .build();
+
+    let mut files_changed = 0usize;
+    let mut replacements = 0usize;
+    let mut changed_paths = Vec::new();
+
+    for result in walker.flatten() {
+        let path = result.path();
+        if !path.is_file() {
+            continue;
+        }
+        if path.metadata().map(|m| m.len() > 2_000_000).unwrap_or(true) {
+            continue;
+        }
+        let Ok(bytes) = fs::read(path) else {
+            continue;
+        };
+        let check_len = bytes.len().min(4096);
+        if is_binary_sample(&bytes[..check_len]) {
+            continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let count = content.matches(query).count();
+        if count == 0 {
+            continue;
+        }
+        let updated = content.replace(query, replacement);
+        fs::write(path, updated)
+            .map_err(|e| format!("Gagal menulis {}: {e}", norm(path)))?;
+        files_changed += 1;
+        replacements += count;
+        changed_paths.push(norm(path));
+    }
+
+    Ok(ReplaceResult {
+        files_changed,
+        replacements,
+        changed_paths,
+    })
+}
+
+#[tauri::command]
+async fn replace_in_workspace(
+    root: String,
+    scope_rel: String,
+    query: String,
+    replacement: String,
+) -> Result<ReplaceResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        replace_in_workspace_sync(&root, &scope_rel, &query, &replacement)
+    })
+    .await
+    .map_err(|e| format!("Task replace gagal: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1684,6 +1839,8 @@ pub fn run() {
             export_project_zip,
             import_project_zip,
             start_live_server,
+            detect_local_git_info,
+            replace_in_workspace,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1772,6 +1929,34 @@ mod tests {
             fs::read_to_string(dst.join("sub/app.rs")).unwrap(),
             "fn main() {}\n"
         );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_git_info_and_workspace_replace() {
+        let tmp = std::env::temp_dir().join(format!("adcode_git_rep_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git")).unwrap();
+        fs::write(tmp.join(".git/HEAD"), "ref: refs/heads/fix/perbaikan\n").unwrap();
+        fs::write(
+            tmp.join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://github.com/astrojago/Adcode.git\n",
+        )
+        .unwrap();
+        fs::write(tmp.join("hello.rs"), "let msg = \"old_val\";\nlet b = \"old_val\";\n").unwrap();
+
+        let info = detect_local_git_info_sync(&norm(&tmp));
+        assert!(info.has_git);
+        assert_eq!(info.branch, "fix/perbaikan");
+        assert_eq!(info.repo_slug, "astrojago/Adcode");
+
+        let rep = replace_in_workspace_sync(&norm(&tmp), "", "old_val", "new_val").unwrap();
+        assert_eq!(rep.files_changed, 1);
+        assert_eq!(rep.replacements, 2);
+        assert!(fs::read_to_string(tmp.join("hello.rs"))
+            .unwrap()
+            .contains("new_val"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

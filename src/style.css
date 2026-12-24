@@ -1891,3 +1891,495 @@ svg {
     background: var(--active-row);
   }
 }
+
+/* =====================================================================
+   VS Code "Modern" Skin (Dark Modern / Light Modern)
+   ===================================================================== */
+:root {
+  --side: #181818;
+  --elev: #202020;
+  --titlebar: #181818;
+  --status-bg: #181818;
+  --status-fg: #cccccc;
+  --status-hover: rgba(255, 255, 255, 0.12);
+  --input-bg: #313131;
+  --tab-inactive: #181818;
+  --tab-active: #1f1f1f;
+  --act-fg: #868686;
+  --act-active: #d7d7d7;
+  --shadow: rgba(0, 0, 0, 0.36);
+  --scroll-thumb: rgba(121, 121, 121, 0.4);
+}
+
+[data-theme="light"] {
+  --side: #f8f8f8;
+  --elev: #ffffff;
+  --titlebar: #f8f8f8;
+  --status-bg: #f8f8f8;
+  --status-fg: #3b3b3b;
+  --status-hover: rgba(0, 0, 0, 0.08);
+  --input-bg: #ffffff;
+  --tab-inactive: #f8f8f8;
+  --tab-active: #ffffff;
+  --act-fg: #616161;
+  --act-active: #1f1f1f;
+  --shadow: rgba(0, 0, 0, 0.16);
+  --scroll-thumb: rgba(100, 100, 100, 0.4);
+}
+
+/* Title bar + Command Center */
+.topbar {
+  background: var(--titlebar);
+}
+
+.topbar-left,
+.topbar-right {
+  flex: 1 1 0;
+}
+
+.topbar-right {
+  justify-content: flex-end;
+}
+
+.command-center {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 1 440px;
+  min-width: 160px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.08);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.command-center svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.command-center span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-center:hover {
+  background: rgba(127, 127, 127, 0.16);
+  color: var(--text-strong);
+}
+
+/* Activity Bar */
+.activity-bar {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  width: 48px;
+  flex-shrink: 0;
+  background: var(--side);
+  border-right: 1px solid var(--border);
+  padding: 2px 0 6px;
+}
+
+.act-btn {
+  position: relative;
+  width: 48px;
+  height: 46px;
+  border: none;
+  background: transparent;
+  color: var(--act-fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.act-btn svg {
+  width: 23px;
+  height: 23px;
+  stroke-width: 1.5;
+}
+
+.act-btn:hover,
+.act-btn.active {
+  color: var(--act-active);
+}
+
+.act-btn.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+}
+
+.act-spacer {
+  flex: 1;
+}
+
+.act-badge {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* Tabs */
+.tab-strip {
+  background: var(--tab-inactive);
+  height: 35px;
+}
+
+.tab {
+  background: var(--tab-inactive);
+  padding: 0 6px 0 10px;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+
+.tab.active {
+  background: var(--tab-active);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 1px 0 var(--accent);
+}
+
+.tab .close-tab {
+  visibility: hidden;
+}
+
+.tab.active .close-tab,
+.tab:hover .close-tab {
+  visibility: visible;
+}
+
+.tab.dirty .close-tab {
+  display: none;
+}
+
+.tab.dirty:hover .close-tab {
+  display: inline-flex;
+}
+
+.tab.dirty:hover .dirty-dot {
+  display: none;
+}
+
+.tab.drag-over {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+@media (max-width: 767px) {
+  .tab .close-tab {
+    visibility: visible;
+  }
+}
+
+/* File icon badges (pure CSS, tanpa font ikon) */
+.file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 14px;
+  padding: 0 1px;
+  border-radius: 2px;
+  font-family: "JetBrains Mono", Menlo, Consolas, monospace;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: -0.3px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+/* Breadcrumbs */
+.breadcrumbs {
+  gap: 2px;
+}
+
+.crumb {
+  color: var(--muted);
+  cursor: pointer;
+  padding: 1px 2px;
+  border-radius: 3px;
+}
+
+.crumb:hover {
+  color: var(--text-strong);
+}
+
+.crumb.last {
+  color: var(--text);
+}
+
+.crumb-sep {
+  color: var(--muted);
+  opacity: 0.7;
+  padding: 0 1px;
+}
+
+/* Status Bar (Modern) */
+.statusbar {
+  background: var(--status-bg);
+  color: var(--status-fg);
+  border-top: 1px solid var(--border);
+  height: 24px;
+}
+
+.status-item {
+  color: inherit;
+  border-radius: 0;
+}
+
+.status-item:hover {
+  background: var(--status-hover);
+}
+
+.status-item.has-err {
+  background: none;
+  color: var(--danger);
+}
+
+.status-item.active {
+  background: var(--status-hover);
+}
+
+#status-branch {
+  color: inherit;
+}
+
+/* Sidebar polish */
+.drawer {
+  background: var(--side);
+}
+
+.drawer-switcher {
+  gap: 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tree-row {
+  min-height: 26px;
+}
+
+@media (max-width: 767px) {
+  .tree-row {
+    min-height: 34px;
+  }
+}
+
+.tree-row.active {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tree-label {
+  font-size: 13px;
+}
+
+/* Outline */
+.outline-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.outline-file {
+  font-size: 11px;
+  font-family: monospace;
+  color: var(--accent-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outline-head input,
+.git-commit-box input {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 2px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  color: var(--text-strong);
+  font-size: 12px;
+  outline: none;
+}
+
+.outline-head input:focus,
+.git-commit-box input:focus,
+.term-input-row input:focus {
+  border-color: var(--accent);
+}
+
+.sym-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 800;
+  font-family: monospace;
+  flex-shrink: 0;
+}
+
+.sym-line {
+  margin-left: auto;
+  padding-right: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-family: monospace;
+}
+
+/* Quick input style modals */
+.modal-card,
+.sheet-card {
+  box-shadow: 0 0 8px 2px var(--shadow);
+  border-radius: 8px;
+}
+
+.modal-card input[type="text"],
+.modal-card input[type="password"] {
+  background: var(--input-bg);
+  border-radius: 2px;
+}
+
+/* Welcome shortcuts */
+.kb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 2px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 1px 5px;
+  margin-left: 3px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  background: var(--elev);
+  color: var(--text-strong);
+  font-family: inherit;
+  font-size: 10.5px;
+  text-align: center;
+}
+
+@media (min-width: 900px) {
+  .welcome-view {
+    padding-top: 9vh;
+  }
+  .welcome-inner {
+    max-width: 880px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 56px;
+    row-gap: 28px;
+  }
+  .welcome-header,
+  .storage-banner,
+  .welcome-foot {
+    grid-column: 1 / -1;
+  }
+  .welcome-header h1 {
+    font-size: 36px;
+  }
+}
+
+/* Thin VS Code scrollbars */
+@media (min-width: 768px) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb);
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) transparent;
+  }
+
+  .topbar {
+    height: 36px;
+  }
+  .command-center {
+    display: flex;
+  }
+  .activity-bar {
+    display: flex;
+  }
+  /* Activity bar menggantikan tab switcher sidebar & tombol duplikat di desktop */
+  .drawer-switcher {
+    display: none;
+  }
+  .drawer-title-group::before {
+    content: attr(data-title);
+    display: block;
+    font-size: 11px;
+    font-weight: 400;
+    letter-spacing: 0.4px;
+    color: var(--text);
+    padding: 2px 0;
+  }
+  #btn-close-drawer,
+  #btn-search,
+  #btn-palette,
+  #btn-settings,
+  #btn-quick-open {
+    display: none;
+  }
+}
+
+/* Zen Mode */
+#app.zen .activity-bar,
+#app.zen .drawer,
+#app.zen .tab-strip,
+#app.zen .breadcrumbs,
+#app.zen .statusbar,
+#app.zen .bottom-panel {
+  display: none !important;
+}
+
+.replace-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.replace-row input {
+  flex: 1;
+  min-width: 0;
+}
