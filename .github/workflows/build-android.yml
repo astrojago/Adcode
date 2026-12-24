@@ -141,6 +141,7 @@ jobs:
               xml = f.read()
 
           perms = [
+              ("android.permission.INTERNET", '<uses-permission android:name="android.permission.INTERNET" />'),
               ("android.permission.READ_EXTERNAL_STORAGE", '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'),
               ("android.permission.WRITE_EXTERNAL_STORAGE", '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />'),
               ("android.permission.MANAGE_EXTERNAL_STORAGE", '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />'),

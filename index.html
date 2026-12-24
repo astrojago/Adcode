@@ -31,6 +31,9 @@
           <button id="btn-preview-html" class="icon-btn hidden" aria-label="Preview HTML" title="Preview HTML">
             <svg viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.8"/></svg>
           </button>
+          <button id="btn-ai-toggle" class="icon-btn" aria-label="AI Coding" title="AI Coding (Ctrl+I)">
+            <svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg>
+          </button>
           <button id="btn-palette" class="icon-btn" aria-label="Command Palette" title="Command Palette">
             <svg viewBox="0 0 24 24"><path d="M4 7l5 5-5 5M12 17h8"/></svg>
           </button>
@@ -95,6 +98,37 @@
         </div>
 
         <div id="breadcrumbs" class="breadcrumbs hidden"></div>
+
+        <!-- AI Live-Typing Bar -->
+        <section id="ai-bar" class="ai-bar hidden">
+          <div class="ai-bar-top">
+            <div class="ai-modes">
+              <button data-ai-mode="insert" class="ai-mode-pill active" title="Sisipkan di kursor / ganti teks terseleksi">Sisipkan</button>
+              <button data-ai-mode="rewrite" class="ai-mode-pill" title="Tulis ulang seluruh isi file">Tulis Ulang</button>
+              <button data-ai-mode="chat" class="ai-mode-pill" title="Tanya AI di panel Output tanpa ubah file">Chat</button>
+            </div>
+            <div class="ai-bar-actions">
+              <button id="ai-model-pill" class="ai-model-pill" title="Klik untuk ganti model / API key">Atur API</button>
+              <button id="btn-ai-revert" class="mini-btn danger-txt hidden" title="Batalkan tulisan AI terakhir">Revert</button>
+              <button id="btn-ai-config" class="mini-btn" title="Pengaturan API Key">Config</button>
+              <button id="btn-ai-close" class="icon-btn sm" aria-label="Tutup AI Bar">
+                <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="ai-input-row">
+            <input
+              id="ai-prompt-input"
+              type="text"
+              placeholder="Suruh AI ketik kode di kursor / ganti seleksi..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="btn-ai-send" class="term-send-btn">Gas</button>
+            <button id="btn-ai-stop" class="btn-danger ai-stop-btn hidden">Stop</button>
+          </div>
+          <div id="ai-status-text" class="ai-status-text">Siap — ketik perintah lalu tekan Gas agar AI mengetik langsung di editor.</div>
+        </section>
 
         <main id="editor-container" class="editor-container">
           <div id="empty-editor" class="empty-editor hidden">
@@ -550,6 +584,40 @@
           <div class="modal-footer row-btns">
             <button id="btn-cancel-git-cfg" class="btn-secondary">Batal</button>
             <button id="btn-save-git-cfg" class="btn-primary">Simpan</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- AI API Config Modal -->
+      <div id="ai-config-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span>AI Coding API Config</span>
+            <button id="btn-close-ai-cfg" class="icon-btn sm" aria-label="Tutup">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="form-body">
+            <label class="field-label">Preset Provider Gratis (OpenAI-Compatible)</label>
+            <div class="template-grid">
+              <button data-ai-preset="gemini" class="tpl-btn active">Gemini</button>
+              <button data-ai-preset="groq" class="tpl-btn">Groq</button>
+              <button data-ai-preset="openrouter" class="tpl-btn">OpenRouter</button>
+              <button data-ai-preset="custom" class="tpl-btn">Custom</button>
+            </div>
+            <p id="ai-cfg-hint" class="entry-desc">Ambil API key gratis (tanpa kartu kredit) di aistudio.google.com</p>
+            <label class="field-label">Base URL</label>
+            <input id="ai-cfg-baseurl" type="text" placeholder="https://generativelanguage.googleapis.com/v1beta/openai" autocomplete="off" />
+            <label class="field-label">API Key</label>
+            <input id="ai-cfg-apikey" type="password" placeholder="Tempel API key di sini..." autocomplete="off" />
+            <label class="field-label">Model ID</label>
+            <input id="ai-cfg-model" type="text" placeholder="gemini-3.8-flash" autocomplete="off" />
+            <div id="ai-cfg-status" class="target-preview">API key disimpan lokal di perangkat (tidak ikut ter-push ke GitHub).</div>
+          </div>
+          <div class="modal-footer row-btns">
+            <button id="btn-cancel-ai-cfg" class="btn-secondary">Batal</button>
+            <button id="btn-test-ai-cfg" class="btn-secondary">Tes Koneksi</button>
+            <button id="btn-save-ai-cfg" class="btn-primary">Simpan</button>
           </div>
         </div>
       </div>

@@ -1,6 +1,0 @@
-{
-  "identifier": "default",
-  "description": "Default permissions for AdCode",
-  "windows": ["main"],
-  "permissions": ["core:default"]
-}

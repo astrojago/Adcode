@@ -38,12 +38,14 @@ import { lua } from "@codemirror/legacy-modes/mode/lua";
 import { yaml } from "@codemirror/legacy-modes/mode/yaml";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { createSyntaxLinter } from "./lint.js";
+import { initAI } from "./ai.js";
 
 const langComp = new Compartment();
 const themeComp = new Compartment();
 const wrapComp = new Compartment();
 const tabComp = new Compartment();
 const lintComp = new Compartment();
+const readOnlyComp = new Compartment();
 
 const SETTINGS_KEY = "adcode_settings";
 const RECENT_KEY = "adcode_recent_workspaces";
@@ -110,6 +112,7 @@ let selectedDir = "";
 let expandedDirs = new Set();
 const tabs = new Map(); // path -> { name, path, savedContent, dirty, state, diagnostics }
 let editorView = null;
+let aiController = null;
 let autoSaveTimer = null;
 let panelTab = "terminal"; // "terminal" | "problems" | "log"
 let drawerTab = "files"; // "files" | "git"
@@ -449,6 +452,7 @@ function closeTopOverlay() {
     "entry-modal",
     "preview-modal",
     "termux-modal",
+    "ai-config-modal",
     "git-config-modal",
     "settings-modal",
     "browser-modal",
@@ -1249,6 +1253,7 @@ function makeEditorState(content, filename, filePath = "") {
       wrapComp.of(getWrapExt()),
       tabComp.of(getTabSizeExt()),
       lintComp.of(makeSyntaxLinter(filePath, filename)),
+      readOnlyComp.of(EditorState.readOnly.of(false)),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && activePath) {
           const tab = tabs.get(activePath);
@@ -1272,12 +1277,21 @@ function makeEditorState(content, filename, filePath = "") {
   });
 }
 
+function setEditorReadOnly(flag) {
+  if (!editorView) return;
+  editorView.dispatch({
+    effects: readOnlyComp.reconfigure(EditorState.readOnly.of(!!flag)),
+  });
+}
+
 function showWelcomeView() {
   document.getElementById("welcome-view").classList.remove("hidden");
   document.getElementById("workspace-view").classList.add("hidden");
   document.getElementById("btn-save").classList.add("hidden");
   document.getElementById("btn-preview-html").classList.add("hidden");
   document.getElementById("btn-run-code").classList.add("hidden");
+  document.getElementById("ai-bar")?.classList.add("hidden");
+  document.getElementById("btn-ai-toggle")?.classList.remove("active-ai");
   document.getElementById("status-cursor").textContent = "Ready";
   document.getElementById("status-lang").textContent = "AdCode";
   document.getElementById("topbar-title").textContent = "AdCode";
@@ -2262,6 +2276,8 @@ function openNewProjectModal() {
 
 /* Command Palette */
 const commands = [
+  { label: "AI Coding Assistant (Live)", action: () => aiController && aiController.toggleAiBar(true) },
+  { label: "AI API Key & Model Config", action: () => aiController && aiController.openAiConfigModal() },
   { label: "Open Terminal", action: () => openBottomPanel("terminal") },
   { label: "Open Output Log", action: () => openBottomPanel("log") },
   { label: "Open Problems Panel", action: () => openBottomPanel("problems") },
@@ -2358,7 +2374,7 @@ function bindEvents() {
   [
     "search-modal", "quick-open-modal", "palette-modal", "project-modal",
     "browser-modal", "entry-modal", "action-modal", "settings-modal",
-    "termux-modal", "git-config-modal", "preview-modal",
+    "termux-modal", "git-config-modal", "ai-config-modal", "preview-modal",
   ].forEach((id) => {
     const m = document.getElementById(id);
     m.addEventListener("click", (e) => {
@@ -2382,6 +2398,9 @@ function bindEvents() {
     } else if (k === "b" && !e.shiftKey) {
       e.preventDefault();
       toggleDrawer();
+    } else if (k === "i" && !e.shiftKey) {
+      e.preventDefault();
+      aiController && aiController.toggleAiBar();
     } else if (e.key === "`") {
       e.preventDefault();
       toggleBottomPanelTab("terminal");
@@ -2754,6 +2773,20 @@ async function init() {
 
   setupAccessoryBar();
   bindEvents();
+  aiController = initAI({
+    getEditorView: () => editorView,
+    getActivePath: () => activePath,
+    getActiveTab: () => (activePath ? tabs.get(activePath) : null),
+    getWorkspaceRoot: () => workspaceRoot,
+    setEditorReadOnly,
+    detectLanguage,
+    showToast,
+    logPanel,
+    openModal,
+    closeModal,
+    openBottomPanel,
+    relToRoot,
+  });
   await refreshStorageStatus();
   updateTermUI();
   if (storageStatus.platform === "android") {
