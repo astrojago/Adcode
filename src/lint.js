@@ -304,7 +304,7 @@ function tryScanJsRegex(text, start) {
 
 function scanRustRawString(text, start) {
   let i = start;
-  if (text[i] === "b" && text[i + 1] === "r") i += 2;
+  if ((text[i] === "b" || text[i] === "c") && text[i + 1] === "r") i += 2;
   else if (text[i] === "r") i += 1;
   else return -1;
 
@@ -545,7 +545,7 @@ function checkBrackets(text, ext) {
     }
 
     // Rust raw strings
-    if (isRust && (ch === "r" || (ch === "b" && next === "r")) && !isWordChar(prev)) {
+    if (isRust && (ch === "r" || ((ch === "b" || ch === "c") && next === "r")) && !isWordChar(prev)) {
       const res = scanRustRawString(text, i);
       if (res === -2) {
         diags.push(makeDiag(i, i + 2, "Raw string Rust belum ditutup", len));
@@ -590,9 +590,11 @@ function checkBrackets(text, ext) {
     // Python triple quotes & f-strings
     if (isPy && (text.startsWith('"""', i) || text.startsWith("'''", i))) {
       const q3 = text.slice(i, i + 3);
-      const pref = text.slice(Math.max(0, i - 2), i).toLowerCase();
-      const isF = (pref.endsWith("f") || pref.endsWith("fr") || pref.endsWith("rf")) && !isWordChar(text[Math.max(0, i - 3)]);
-      if (isF) {
+      const p1 = i >= 1 ? text[i - 1].toLowerCase() : "";
+      const p2 = i >= 2 ? text.slice(i - 2, i).toLowerCase() : "";
+      const is2CharF = (p2 === "rf" || p2 === "fr") && !isWordChar(i >= 3 ? text[i - 3] : "");
+      const is1CharF = p1 === "f" && !isWordChar(i >= 2 ? text[i - 2] : "");
+      if (is2CharF || is1CharF) {
         i = scanPyFString(i + 3, q3[0], true);
         continue;
       }
@@ -606,9 +608,11 @@ function checkBrackets(text, ext) {
     }
 
     if (isPy && (ch === '"' || ch === "'")) {
-      const pref = text.slice(Math.max(0, i - 2), i).toLowerCase();
-      const isF = (pref === "f" || pref.endsWith("f")) && !isWordChar(text[i - 2]);
-      if (isF && (pref.slice(-1) === "f") && (i === 1 || !isWordChar(text[i - 2]) || /[rRbB]/.test(text[i - 2]))) {
+      const p1 = i >= 1 ? text[i - 1].toLowerCase() : "";
+      const p2 = i >= 2 ? text.slice(i - 2, i).toLowerCase() : "";
+      const is2CharF = (p2 === "rf" || p2 === "fr") && !isWordChar(i >= 3 ? text[i - 3] : "");
+      const is1CharF = p1 === "f" && !isWordChar(i >= 2 ? text[i - 2] : "");
+      if (is2CharF || is1CharF) {
         i = scanPyFString(i + 1, ch, false);
         continue;
       }
@@ -801,6 +805,33 @@ function collectLezerErrors(state, existingLines, docLen) {
   return diags;
 }
 
+export function lintDocument(state, filename, strictOn = false) {
+  const docLen = state.doc.length;
+  if (!filename || docLen === 0 || docLen > 350000) {
+    return [];
+  }
+  const text = state.doc.toString();
+  const ext = getExt(filename);
+  let diags = [];
+
+  if (ext === "json") {
+    diags = checkJson(text);
+  } else if (TAG_LANGS.has(ext)) {
+    diags = checkTags(text, ext === "xml" || ext === "svg");
+  } else if (!NO_BRACKET_LANGS.has(ext) && ext !== "") {
+    diags = checkBrackets(text, ext);
+  }
+
+  if (strictOn && (LEZER_LANGS.has(ext) || TAG_LANGS.has(ext)) && diags.length < 40) {
+    const covered = new Set(
+      diags.map((d) => state.doc.lineAt(clamp(d.from, docLen)).number)
+    );
+    diags = diags.concat(collectLezerErrors(state, covered, text.length));
+  }
+
+  return diags.slice(0, 60);
+}
+
 export function createSyntaxLinter(getFilename, isEnabled, onDiagnostics, isStrictLezer = () => false) {
   return linter(
     (view) => {
@@ -808,32 +839,8 @@ export function createSyntaxLinter(getFilename, isEnabled, onDiagnostics, isStri
         onDiagnostics([]);
         return [];
       }
-      const filename = getFilename();
-      const text = view.state.doc.toString();
-      if (!filename || text.length === 0) {
-        onDiagnostics([]);
-        return [];
-      }
-      const ext = getExt(filename);
-      let diags = [];
-
-      if (ext === "json") {
-        diags = checkJson(text);
-      } else if (TAG_LANGS.has(ext)) {
-        diags = checkTags(text, ext === "xml" || ext === "svg");
-      } else if (!NO_BRACKET_LANGS.has(ext) && ext !== "") {
-        diags = checkBrackets(text, ext);
-      }
-
       const strictOn = typeof isStrictLezer === "function" ? isStrictLezer() : Boolean(isStrictLezer);
-      if (strictOn && (LEZER_LANGS.has(ext) || TAG_LANGS.has(ext)) && diags.length < 40) {
-        const covered = new Set(
-          diags.map((d) => view.state.doc.lineAt(clamp(d.from, view.state.doc.length)).number)
-        );
-        diags = diags.concat(collectLezerErrors(view.state, covered, text.length));
-      }
-
-      const capped = diags.slice(0, 60);
+      const capped = lintDocument(view.state, getFilename(), strictOn);
       onDiagnostics(capped);
       return capped;
     },

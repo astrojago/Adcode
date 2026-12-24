@@ -65,6 +65,8 @@ jobs:
           if [ ! -d "src-tauri/gen/android" ]; then
             npx tauri android init --ci
           fi
+      - name: Patch AndroidManifest & MainActivity for Storage Access and Keyboard
+        run: python3 scripts/patch-android.py
       - run: npx tauri android build --debug --apk --target aarch64
       - uses: actions/upload-artifact@v4
         with:

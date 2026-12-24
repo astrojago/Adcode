@@ -18,6 +18,7 @@
   --ok: #73c991;
   --git-m: #e2c08d;
   --git-u: #73c991;
+  --git-d: #f14c4c;
   --editor-font-size: 13.5px;
 }
 
@@ -41,6 +42,7 @@
   --ok: #107c10;
   --git-m: #895503;
   --git-u: #00703c;
+  --git-d: #c50f1f;
 }
 
 * {
@@ -161,9 +163,21 @@ svg {
   color: #ffffff;
 }
 
+/* Workbench Row */
+.workbench {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+  position: relative;
+}
+
 /* Welcome View */
 .welcome-view {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   background: var(--bg);
@@ -304,6 +318,7 @@ svg {
 /* Workspace */
 .workspace-view {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -507,12 +522,32 @@ svg {
 
 /* Bottom Panel */
 .bottom-panel {
-  height: 215px;
+  height: var(--panel-h, 215px);
+  min-height: 110px;
+  max-height: 80%;
   display: flex;
   flex-direction: column;
   background: var(--side);
   border-top: 1px solid var(--border-strong);
   flex-shrink: 0;
+  position: relative;
+}
+
+.bottom-panel.maximized {
+  height: 72% !important;
+}
+
+.panel-resizer {
+  height: 5px;
+  width: 100%;
+  cursor: ns-resize;
+  touch-action: none;
+  flex-shrink: 0;
+}
+
+.panel-resizer:hover,
+.panel-resizer:active {
+  background: var(--accent);
 }
 
 .panel-header {
@@ -1107,6 +1142,11 @@ svg {
   color: var(--git-u);
 }
 
+.tree-row.git-d .tree-label {
+  color: var(--git-d);
+  text-decoration: line-through;
+}
+
 .tree-main {
   flex: 1;
   min-width: 0;
@@ -1165,6 +1205,10 @@ svg {
 
 .git-badge-inline.U {
   color: var(--git-u);
+}
+
+.git-badge-inline.D {
+  color: var(--git-d);
 }
 
 .err-count {
@@ -1335,6 +1379,11 @@ svg {
   height: min(78vh, 640px);
 }
 
+.modal-card.wide-preview {
+  max-width: 820px;
+  height: min(84vh, 720px);
+}
+
 .modal-header {
   display: flex;
   align-items: center;
@@ -1480,8 +1529,10 @@ svg {
   gap: 2px;
 }
 
-.modal-item:active {
-  background: var(--hover);
+.modal-item:active,
+.modal-item.selected {
+  background: var(--active-row);
+  color: var(--text-strong);
 }
 
 .modal-item-top {
@@ -1800,7 +1851,7 @@ svg {
   display: none;
 }
 
-/* === AdCode 0.6.0: Desktop docked explorer (Linux) vs overlay drawer (Mobile) === */
+/* === AdCode: Desktop docked explorer (Linux/Tablet) vs overlay drawer (Mobile) === */
 @media (min-width: 768px) {
   .drawer {
     position: relative !important;
@@ -1811,10 +1862,12 @@ svg {
     width: 240px !important;
     max-width: 260px !important;
     height: 100% !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
     flex-shrink: 0 !important;
     transform: none !important;
     box-shadow: none !important;
-    border-right: 1px solid rgba(148, 163, 184, 0.18);
+    border-right: 1px solid var(--border-strong);
     z-index: 5 !important;
   }
   .drawer.hidden {
@@ -1822,5 +1875,19 @@ svg {
   }
   #drawer-backdrop {
     display: none !important;
+  }
+  .icon-btn:hover,
+  .tab:hover,
+  .tree-row:hover,
+  .modal-item:hover,
+  .browser-row:hover,
+  .recent-item:hover,
+  .sheet-item:hover {
+    background: var(--hover);
+  }
+  .tab.active:hover,
+  .tree-row.active:hover,
+  .modal-item.selected:hover {
+    background: var(--active-row);
   }
 }

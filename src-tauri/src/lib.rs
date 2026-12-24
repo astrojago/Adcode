@@ -3,8 +3,8 @@ use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -15,11 +15,23 @@ use std::time::{Duration, Instant};
 use tauri::Manager;
 
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+const MAX_EDIT_FILE_BYTES: u64 = 5 * 1024 * 1024; // 5 MB batas aman editor ringan
+const MAX_ZIP_EXTRACT_BYTES: u64 = 150 * 1024 * 1024; // 150 MB proteksi zip-bomb
 const CWD_MARKER: &str = "__ADCODE_CWD__";
 
 #[derive(Default)]
 struct ShellState {
     cancel_flag: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+#[derive(Default)]
+struct LiveServerState {
+    handle: Mutex<Option<LiveServerHandle>>,
+}
+
+struct LiveServerHandle {
+    port: u16,
+    root: Arc<Mutex<PathBuf>>,
 }
 
 #[derive(Serialize)]
@@ -105,7 +117,74 @@ fn norm(p: &Path) -> String {
 }
 
 fn is_ignored_name(name: &str) -> bool {
-    matches!(name, ".git" | "node_modules" | "target" | ".adcode_write_probe")
+    matches!(
+        name,
+        ".git"
+            | "node_modules"
+            | "target"
+            | "__pycache__"
+            | ".venv"
+            | ".gradle"
+            | ".adcode_write_probe"
+    )
+}
+
+fn is_binary_sample(sample: &[u8]) -> bool {
+    sample.contains(&0)
+}
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        let first = n[0];
+        for i in 0..=(h.len() - n.len()) {
+            if h[i].to_ascii_lowercase() == first
+                && h[i..i + n.len()]
+                    .iter()
+                    .zip(n.iter())
+                    .all(|(a, b)| a.to_ascii_lowercase() == *b)
+            {
+                return true;
+            }
+        }
+        false
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
 }
 
 fn test_writable(dir: &Path) -> Result<(), String> {
@@ -165,6 +244,9 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         let b = val(chunk[1])?.ok_or("Padding base64 tidak valid")?;
         let c = val(chunk[2])?;
         let d = val(chunk[3])?;
+        if c.is_none() && d.is_some() {
+            return Err("Padding base64 tidak valid".into());
+        }
         let n = (a << 18) | (b << 12) | (c.unwrap_or(0) << 6) | d.unwrap_or(0);
         out.push(((n >> 16) & 0xFF) as u8);
         if c.is_some() {
@@ -352,7 +434,7 @@ fn bridge_http_request(
 fn check_storage_status(app: tauri::AppHandle) -> Result<StorageStatus, String> {
     let android_base = PathBuf::from("/storage/emulated/0");
     let (storage_base, primary_dir, downloads_dir, documents_dir, platform) =
-        if cfg!(target_os = "android") || android_base.exists() {
+        if cfg!(target_os = "android") {
             (
                 android_base.clone(),
                 android_base.join("AdCode"),
@@ -372,6 +454,14 @@ fn check_storage_status(app: tauri::AppHandle) -> Result<StorageStatus, String> 
                 home.join("Downloads"),
                 home.join("Documents"),
                 plat,
+            )
+        } else if android_base.exists() {
+            (
+                android_base.clone(),
+                android_base.join("AdCode"),
+                android_base.join("Download"),
+                android_base.join("Documents"),
+                "android",
             )
         } else {
             let fallback = app
@@ -481,7 +571,7 @@ fn create_project_folder(
     }
     let base = Path::new(&base_dir);
     test_writable(base).map_err(|e| {
-        format!("Izin penyimpanan belum aktif untuk {base_dir}. Aktifkan Akses semua file dulu. ({e})")
+        format!("Izin penyimpanan belum aktif untuk {base_dir}. Aktifkan izin penyimpanan terlebih dahulu. ({e})")
     })?;
     let target = base.join(&clean);
     fs::create_dir_all(&target).map_err(|e| format!("Gagal membuat folder: {e}"))?;
@@ -510,11 +600,16 @@ fn create_project_folder(
         "rust" => {
             let src = target.join("src");
             let _ = fs::create_dir_all(&src);
+            let pkg_name: String = clean
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '-' })
+                .collect();
             let _ = fs::write(
                 target.join("Cargo.toml"),
                 format!(
                     "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-                    clean.to_lowercase().replace(' ', "-")
+                    pkg_name.trim_matches('-')
                 ),
             );
             let _ = fs::write(
@@ -533,9 +628,8 @@ fn create_project_folder(
     Ok(norm(&target))
 }
 
-#[tauri::command]
-fn list_files(root: String) -> Result<Vec<FileEntry>, String> {
-    let root_path = Path::new(&root);
+fn list_files_sync(root: &str) -> Result<Vec<FileEntry>, String> {
+    let root_path = Path::new(root);
     if !root_path.exists() {
         return Err(format!("Folder tidak ditemukan: {root}"));
     }
@@ -567,7 +661,7 @@ fn list_files(root: String) -> Result<Vec<FileEntry>, String> {
             rel_path,
             is_dir: path.is_dir(),
         });
-        if entries.len() >= 2000 {
+        if entries.len() >= 2500 {
             break;
         }
     }
@@ -580,8 +674,31 @@ fn list_files(root: String) -> Result<Vec<FileEntry>, String> {
 }
 
 #[tauri::command]
+async fn list_files(root: String) -> Result<Vec<FileEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_files_sync(&root))
+        .await
+        .map_err(|e| format!("Task list_files gagal: {e}"))?
+}
+
+#[tauri::command]
 fn read_file(path: String) -> Result<String, String> {
-    fs::read_to_string(&path).map_err(|e| format!("Gagal membaca file: {e}"))
+    let meta = fs::metadata(&path).map_err(|e| format!("Gagal membaca file: {e}"))?;
+    if meta.len() > MAX_EDIT_FILE_BYTES {
+        return Err(format!(
+            "Ukuran file terlalu besar ({:.1} MB, batas aman editor 5 MB)",
+            meta.len() as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    let mut file = fs::File::open(&path).map_err(|e| format!("Gagal membuka file: {e}"))?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("Gagal membaca file: {e}"))?;
+    let sample_len = bytes.len().min(8192);
+    if is_binary_sample(&bytes[..sample_len]) {
+        return Err("File terdeteksi sebagai file biner dan tidak bisa dibuka di editor teks".into());
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| "File bukan teks UTF-8 yang valid (kemungkinan file biner)".into())
 }
 
 #[tauri::command]
@@ -630,6 +747,35 @@ fn create_dir(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn duplicate_entry(path: String) -> Result<String, String> {
+    let src = Path::new(&path);
+    if !src.exists() {
+        return Err("File sumber tidak ditemukan".into());
+    }
+    if src.is_dir() {
+        return Err("Duplikasi langsung hanya mendukung file".into());
+    }
+    let parent = src.parent().ok_or("Folder induk tidak valid")?;
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let ext = src
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+
+    let mut candidate = parent.join(format!("{stem}_copy{ext}"));
+    let mut idx = 2usize;
+    while candidate.exists() {
+        candidate = parent.join(format!("{stem}_copy_{idx}{ext}"));
+        idx += 1;
+    }
+    fs::copy(src, &candidate).map_err(|e| format!("Gagal menduplikasi file: {e}"))?;
+    Ok(norm(&candidate))
+}
+
+#[tauri::command]
 fn delete_entry(path: String) -> Result<(), String> {
     let clean = path.trim_end_matches('/');
     let home_str = std::env::var("HOME").unwrap_or_default();
@@ -670,18 +816,17 @@ fn rename_entry(old_path: String, new_path: String) -> Result<String, String> {
     Ok(norm(new_p))
 }
 
-#[tauri::command]
-fn search_in_workspace(
-    root: String,
-    scope_rel: String,
-    query: String,
-    mode: String,
+fn search_in_workspace_sync(
+    root: &str,
+    scope_rel: &str,
+    query: &str,
+    mode: &str,
 ) -> Result<Vec<SearchHit>, String> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Ok(Vec::new());
     }
-    let root_path = Path::new(&root);
+    let root_path = Path::new(root);
     let search_root = if scope_rel.trim().is_empty() {
         root_path.to_path_buf()
     } else {
@@ -715,7 +860,7 @@ fn search_in_workspace(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
 
-        if want_name && (name.to_lowercase().contains(&q) || rel_path.to_lowercase().contains(&q)) {
+        if want_name && (contains_ignore_case(&name, &q) || contains_ignore_case(&rel_path, &q)) {
             hits.push(SearchHit {
                 path: norm(path),
                 rel_path: rel_path.clone(),
@@ -732,11 +877,18 @@ fn search_in_workspace(
             if path.metadata().map(|m| m.len() > 2_000_000).unwrap_or(true) {
                 continue;
             }
-            let Ok(content) = fs::read_to_string(path) else {
+            let Ok(bytes) = fs::read(path) else {
+                continue;
+            };
+            let check_len = bytes.len().min(4096);
+            if is_binary_sample(&bytes[..check_len]) {
+                continue;
+            }
+            let Ok(content) = String::from_utf8(bytes) else {
                 continue;
             };
             for (idx, line) in content.lines().enumerate() {
-                if line.to_lowercase().contains(&q) {
+                if contains_ignore_case(line, &q) {
                     hits.push(SearchHit {
                         path: norm(path),
                         rel_path: rel_path.clone(),
@@ -756,6 +908,37 @@ fn search_in_workspace(
 }
 
 #[tauri::command]
+async fn search_in_workspace(
+    root: String,
+    scope_rel: String,
+    query: String,
+    mode: String,
+) -> Result<Vec<SearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        search_in_workspace_sync(&root, &scope_rel, &query, &mode)
+    })
+    .await
+    .map_err(|e| format!("Task pencarian gagal: {e}"))?
+}
+
+fn kill_child_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let pid = child.id() as i32;
+        if pid > 0 {
+            unsafe {
+                let _ = kill(-pid, 9);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[tauri::command]
 async fn run_local_shell(
     cmd: String,
     cwd: String,
@@ -772,17 +955,19 @@ async fn run_local_shell(
 
     let flag_task = flag.clone();
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<ShellResult, String> {
-        let shell_bin = if Path::new("/system/bin/sh").exists() {
+        let shell_bin = if cfg!(target_os = "android") && Path::new("/system/bin/sh").exists() {
             "/system/bin/sh"
         } else if Path::new("/bin/bash").exists() {
             "/bin/bash"
+        } else if Path::new("/system/bin/sh").exists() {
+            "/system/bin/sh"
         } else {
             "/bin/sh"
         };
         let home_adcode = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("AdCode"));
         let start_cwd = if Path::new(&cwd).is_dir() {
             cwd.clone()
-        } else if Path::new("/storage/emulated/0/AdCode").is_dir() {
+        } else if cfg!(target_os = "android") && Path::new("/storage/emulated/0/AdCode").is_dir() {
             "/storage/emulated/0/AdCode".to_string()
         } else if let Some(ref p) = home_adcode {
             if p.is_dir() {
@@ -799,20 +984,31 @@ async fn run_local_shell(
         let script = format!(
             "cd \"$ADCODE_START\" 2>/dev/null || true\neval \"$ADCODE_CMD\"\n__adcode_rc=$?\necho \"\"\necho \"{CWD_MARKER}$(pwd)\"\nexit $__adcode_rc"
         );
-        let mut child = Command::new(shell_bin)
+        let mut command = Command::new(shell_bin);
+        command
             .arg("-c")
             .arg(script)
             .env("ADCODE_CMD", &cmd)
             .env("ADCODE_START", &start_cwd)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+
+        let mut child = command
             .spawn()
             .map_err(|e| format!("Gagal menjalankan shell: {e}"))?;
 
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
-        let out_thread = std::thread::spawn(move || stdout_pipe.map(read_capped).unwrap_or_default());
-        let err_thread = std::thread::spawn(move || stderr_pipe.map(read_capped).unwrap_or_default());
+        let out_thread =
+            std::thread::spawn(move || stdout_pipe.map(read_capped).unwrap_or_default());
+        let err_thread =
+            std::thread::spawn(move || stderr_pipe.map(read_capped).unwrap_or_default());
 
         let began = Instant::now();
         let mut timed_out = false;
@@ -822,18 +1018,16 @@ async fn run_local_shell(
                 break st.code().unwrap_or(-1);
             }
             if flag_task.load(AtomicOrdering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_child_tree(&mut child);
                 cancelled = true;
                 break -1;
             }
             if began.elapsed() > Duration::from_secs(60) {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_child_tree(&mut child);
                 timed_out = true;
                 break -1;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(40));
         };
 
         let raw_out = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).to_string();
@@ -852,7 +1046,9 @@ async fn run_local_shell(
     .map_err(|e| format!("Task shell gagal: {e}"))??;
 
     if let Ok(mut guard) = state.cancel_flag.lock() {
-        *guard = None;
+        if guard.as_ref().map(|f| Arc::ptr_eq(f, &flag)).unwrap_or(false) {
+            *guard = None;
+        }
     }
     Ok(res)
 }
@@ -890,7 +1086,8 @@ async fn run_termux_bridge(
 ) -> Result<ShellResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let payload = serde_json::json!({ "cmd": cmd, "cwd": cwd }).to_string();
-        let (status, body) = bridge_http_request(&url, "POST", "/exec", &token, Some(&payload), 65)?;
+        let (status, body) =
+            bridge_http_request(&url, "POST", "/exec", &token, Some(&payload), 65)?;
         if status != 200 {
             return Err(format!("Bridge HTTP {status}: {body}"));
         }
@@ -902,23 +1099,55 @@ async fn run_termux_bridge(
 }
 
 #[tauri::command]
+async fn stop_termux_bridge(url: String, token: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (status, body) = bridge_http_request(&url, "POST", "/stop", &token, Some("{}"), 5)?;
+        if status == 200 {
+            Ok(())
+        } else {
+            Err(format!("Bridge HTTP {status}: {body}"))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn save_termux_bridge_script(dest_dir: String) -> Result<String, String> {
     let dir = Path::new(&dest_dir);
     fs::create_dir_all(dir).map_err(|e| format!("Gagal buat folder: {e}"))?;
     let target = dir.join("adcode_bridge.py");
     let script = r##"#!/usr/bin/env python3
-import http.server, json, os, subprocess, sys
+import http.server, json, os, signal, subprocess, sys, threading
 
 PORT = int(os.environ.get("ADCODE_PORT", "7878"))
 TOKEN = os.environ.get("ADCODE_TOKEN", "")
 DEFAULT_CWD = "/storage/emulated/0/AdCode" if os.path.isdir("/storage/emulated/0/AdCode") else os.path.expanduser("~")
 MARKER = "__ADCODE_CWD__"
+ACTIVE_LOCK = threading.Lock()
+ACTIVE_PROC = None
+
+def kill_active():
+    global ACTIVE_PROC
+    with ACTIVE_LOCK:
+        proc = ACTIVE_PROC
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return True
+    return False
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def _send(self, code, data):
         body = json.dumps(data).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -936,10 +1165,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self._send(404, {"error": "Not found"})
 
     def do_POST(self):
-        if self.path != "/exec":
-            return self._send(404, {"error": "Not found"})
+        global ACTIVE_PROC
         if not self._auth():
             return self._send(401, {"error": "Token salah"})
+        if self.path == "/stop":
+            stopped = kill_active()
+            return self._send(200, {"ok": True, "stopped": stopped})
+        if self.path != "/exec":
+            return self._send(404, {"error": "Not found"})
         ln = int(self.headers.get("Content-Length", "0"))
         req = json.loads(self.rfile.read(ln).decode("utf-8") or "{}")
         cmd = req.get("cmd", "")
@@ -949,9 +1182,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         env = os.environ.copy()
         env["ADCODE_CMD"] = cmd
         wrapped = f'eval "$ADCODE_CMD"\n__rc=$?\necho ""\necho "{MARKER}$(pwd)"\nexit $__rc'
+        kill_active()
+        proc = subprocess.Popen(
+            ["bash", "-c", wrapped],
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        with ACTIVE_LOCK:
+            ACTIVE_PROC = proc
         try:
-            p = subprocess.run(["bash", "-c", wrapped], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
-            lines = p.stdout.splitlines()
+            stdout_raw, stderr_raw = proc.communicate(timeout=60)
+            cancelled = proc.returncode == -9
+            lines = stdout_raw.splitlines()
             next_cwd = cwd
             for i in range(len(lines) - 1, -1, -1):
                 if lines[i].startswith(MARKER):
@@ -961,9 +1207,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         lines.pop(i - 1)
                     break
             out = ("\n".join(lines) + "\n") if lines else ""
-            return self._send(200, {"stdout": out, "stderr": p.stderr, "exit_code": p.returncode, "cwd": next_cwd, "timed_out": False, "cancelled": False})
+            return self._send(200, {"stdout": out, "stderr": stderr_raw, "exit_code": proc.returncode, "cwd": next_cwd, "timed_out": False, "cancelled": cancelled})
         except subprocess.TimeoutExpired:
+            kill_active()
             return self._send(200, {"stdout": "", "stderr": "Timeout 60 detik\n", "exit_code": -1, "cwd": cwd, "timed_out": True, "cancelled": False})
+        finally:
+            with ACTIVE_LOCK:
+                if ACTIVE_PROC is proc:
+                    ACTIVE_PROC = None
 
     def log_message(self, fmt, *args):
         print("[AdCode]", fmt % args)
@@ -978,9 +1229,8 @@ if __name__ == "__main__":
     Ok(norm(&target))
 }
 
-#[tauri::command]
-fn compute_git_blobs(root: String) -> Result<Vec<BlobInfo>, String> {
-    let root_path = Path::new(&root);
+fn compute_git_blobs_sync(root: &str) -> Result<Vec<BlobInfo>, String> {
+    let root_path = Path::new(root);
     if !root_path.exists() {
         return Err("Folder proyek tidak ditemukan".into());
     }
@@ -1020,18 +1270,25 @@ fn compute_git_blobs(root: String) -> Result<Vec<BlobInfo>, String> {
 }
 
 #[tauri::command]
-fn export_project_zip(root: String, dest_zip: String) -> Result<ZipExportResult, String> {
-    let root_path = Path::new(&root);
+async fn compute_git_blobs(root: String) -> Result<Vec<BlobInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || compute_git_blobs_sync(&root))
+        .await
+        .map_err(|e| format!("Task git scan gagal: {e}"))?
+}
+
+fn export_project_zip_sync(root: &str, dest_zip: &str) -> Result<ZipExportResult, String> {
+    let root_path = Path::new(root);
     if !root_path.is_dir() {
         return Err("Folder proyek tidak ditemukan".into());
     }
-    let dest_path = Path::new(&dest_zip);
+    let dest_path = Path::new(dest_zip);
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Gagal membuat folder tujuan ZIP: {e}"))?;
     }
     let dest_norm = norm(dest_path);
 
-    let mut out = fs::File::create(dest_path).map_err(|e| format!("Gagal membuat ZIP: {e}"))?;
+    let file = fs::File::create(dest_path).map_err(|e| format!("Gagal membuat ZIP: {e}"))?;
+    let mut out = BufWriter::new(file);
     let mut central = Vec::new();
     let mut offset: u32 = 0;
     let mut file_count: usize = 0;
@@ -1045,6 +1302,9 @@ fn export_project_zip(root: String, dest_zip: String) -> Result<ZipExportResult,
         .build();
 
     for result in walker.flatten() {
+        if file_count >= u16::MAX as usize {
+            break;
+        }
         let p = result.path();
         if !p.is_file() || norm(p) == dest_norm {
             continue;
@@ -1055,6 +1315,9 @@ fn export_project_zip(root: String, dest_zip: String) -> Result<ZipExportResult,
             .to_string_lossy()
             .replace('\\', "/");
         let name_bytes = rel.as_bytes();
+        if name_bytes.len() > u16::MAX as usize {
+            continue;
+        }
         let data = fs::read(p).map_err(|e| format!("Gagal membaca {rel}: {e}"))?;
         let crc = crc32_ieee(&data);
         let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
@@ -1115,12 +1378,20 @@ fn export_project_zip(root: String, dest_zip: String) -> Result<ZipExportResult,
     out.write_all(&cd_size.to_le_bytes()).map_err(|e| e.to_string())?;
     out.write_all(&cd_offset.to_le_bytes()).map_err(|e| e.to_string())?;
     out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
 
     Ok(ZipExportResult {
         zip_path: dest_norm,
         file_count,
         total_bytes,
     })
+}
+
+#[tauri::command]
+async fn export_project_zip(root: String, dest_zip: String) -> Result<ZipExportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || export_project_zip_sync(&root, &dest_zip))
+        .await
+        .map_err(|e| format!("Task export ZIP gagal: {e}"))?
 }
 
 fn rd_u16(buf: &[u8], off: usize) -> u16 {
@@ -1130,9 +1401,8 @@ fn rd_u32(buf: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
 }
 
-#[tauri::command]
-fn import_project_zip(zip_path: String, dest_dir: String) -> Result<ZipImportResult, String> {
-    let data = fs::read(&zip_path).map_err(|e| format!("Gagal membaca ZIP: {e}"))?;
+fn import_project_zip_sync(zip_path: &str, dest_dir: &str) -> Result<ZipImportResult, String> {
+    let data = fs::read(zip_path).map_err(|e| format!("Gagal membaca ZIP: {e}"))?;
     if data.len() < 22 {
         return Err("File ZIP rusak atau kosong".into());
     }
@@ -1148,11 +1418,12 @@ fn import_project_zip(zip_path: String, dest_dir: String) -> Result<ZipImportRes
     let total_entries = rd_u16(&data, eocd + 10) as usize;
     let cd_offset = rd_u32(&data, eocd + 16) as usize;
 
-    let base = Path::new(&dest_dir);
+    let base = Path::new(dest_dir);
     fs::create_dir_all(base).map_err(|e| format!("Gagal buat folder tujuan: {e}"))?;
 
     let mut pos = cd_offset;
     let mut file_count = 0usize;
+    let mut extracted_bytes: u64 = 0;
 
     for _ in 0..total_entries {
         if pos + 46 > data.len() || rd_u32(&data, pos) != 0x0201_4B50 {
@@ -1168,7 +1439,8 @@ fn import_project_zip(zip_path: String, dest_dir: String) -> Result<ZipImportRes
         if pos + 46 + name_len > data.len() {
             return Err("Header nama file ZIP rusak".into());
         }
-        let raw_name = String::from_utf8_lossy(&data[pos + 46..pos + 46 + name_len]).replace('\\', "/");
+        let raw_name =
+            String::from_utf8_lossy(&data[pos + 46..pos + 46 + name_len]).replace('\\', "/");
         pos += 46 + name_len + extra_len + comment_len;
 
         let mut safe_rel = PathBuf::new();
@@ -1203,17 +1475,28 @@ fn import_project_zip(zip_path: String, dest_dir: String) -> Result<ZipImportRes
             return Err(format!("Data ZIP terpotong pada {raw_name}"));
         }
         let payload = &data[payload_start..payload_end];
+        let remain_cap = MAX_ZIP_EXTRACT_BYTES.saturating_sub(extracted_bytes);
         let content = match method {
-            0 => payload.to_vec(),
+            0 => {
+                if (payload.len() as u64) > remain_cap {
+                    return Err("Ukuran ekstraksi ZIP melebihi batas aman (150 MB)".into());
+                }
+                payload.to_vec()
+            }
             8 => {
-                let mut dec = DeflateDecoder::new(payload);
+                let dec = DeflateDecoder::new(payload);
                 let mut out = Vec::new();
-                dec.read_to_end(&mut out)
+                dec.take(remain_cap + 1)
+                    .read_to_end(&mut out)
                     .map_err(|e| format!("Gagal ekstrak {raw_name}: {e}"))?;
+                if (out.len() as u64) > remain_cap {
+                    return Err("Ukuran ekstraksi ZIP melebihi batas aman (150 MB)".into());
+                }
                 out
             }
             _ => continue,
         };
+        extracted_bytes += content.len() as u64;
         if let Some(parent) = target.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -1226,18 +1509,41 @@ fn import_project_zip(zip_path: String, dest_dir: String) -> Result<ZipImportRes
         file_count,
     })
 }
+
+#[tauri::command]
+async fn import_project_zip(zip_path: String, dest_dir: String) -> Result<ZipImportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || import_project_zip_sync(&zip_path, &dest_dir))
+        .await
+        .map_err(|e| format!("Task import ZIP gagal: {e}"))?
+}
+
 fn mime_for_ext(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
         "html" | "htm" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "js" | "mjs" => "application/javascript; charset=utf-8",
         "json" => "application/json; charset=utf-8",
+        "xml" => "application/xml; charset=utf-8",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
         "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "mp4" => "video/mp4",
+        "pdf" => "application/pdf",
         "txt" | "md" => "text/plain; charset=utf-8",
         "wasm" => "application/wasm",
         _ => "application/octet-stream",
@@ -1245,22 +1551,34 @@ fn mime_for_ext(path: &Path) -> &'static str {
 }
 
 #[tauri::command]
-fn start_live_server(root: String) -> Result<String, String> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
-    use std::path::PathBuf;
-
+fn start_live_server(
+    root: String,
+    state: tauri::State<'_, LiveServerState>,
+) -> Result<String, String> {
     let root_path = PathBuf::from(&root);
     if !root_path.is_dir() {
         return Err("Folder workspace tidak valid.".into());
     }
     let root_canon = root_path.canonicalize().map_err(|e| e.to_string())?;
+
+    let mut guard = state.handle.lock().map_err(|e| e.to_string())?;
+    if let Some(ref existing) = *guard {
+        if let Ok(mut r) = existing.root.lock() {
+            *r = root_canon;
+        }
+        return Ok(format!("http://127.0.0.1:{}", existing.port));
+    }
+
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let root_arc = Arc::new(Mutex::new(root_canon));
+    let worker_root = root_arc.clone();
 
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
             let mut reader = BufReader::new(match stream.try_clone() {
                 Ok(s) => s,
                 Err(_) => continue,
@@ -1270,62 +1588,76 @@ fn start_live_server(root: String) -> Result<String, String> {
                 continue;
             }
             let raw_path = req_line.split_whitespace().nth(1).unwrap_or("/");
-            let clean_path = raw_path.split('?').next().unwrap_or("/").trim_start_matches('/');
-            let rel = if clean_path.is_empty() { "index.html" } else { clean_path };
+            let no_query = raw_path
+                .split('?')
+                .next()
+                .unwrap_or("/")
+                .split('#')
+                .next()
+                .unwrap_or("/");
+            let decoded = percent_decode(no_query);
+            let clean_path = decoded.trim_start_matches('/');
+            let rel = if clean_path.is_empty() {
+                "index.html"
+            } else {
+                clean_path
+            };
             if rel.contains("..") {
-                let _ = write!(stream, "HTTP/1.1 403 Forbidden
-Content-Length: 9
-
-Forbidden");
+                let _ = stream.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden",
+                );
                 continue;
             }
-            let target = root_canon.join(rel);
-            let resolved = if target.is_dir() { target.join("index.html") } else { target };
+
+            let base_canon = match worker_root.lock() {
+                Ok(g) => g.clone(),
+                Err(_) => continue,
+            };
+            let target = base_canon.join(rel);
+            let resolved = if target.is_dir() {
+                target.join("index.html")
+            } else {
+                target
+            };
             match resolved.canonicalize() {
-                Ok(c) if c.starts_with(&root_canon) && c.is_file() => {
-                    match std::fs::read(&c) {
-                        Ok(body) => {
-                            let mime = mime_for_ext(&c);
-                            let header = format!(
-                                "HTTP/1.1 200 OK
-Content-Type: {}
-Content-Length: {}
-Cache-Control: no-cache
-Connection: close
-
-",
-                                mime,
-                                body.len()
-                            );
-                            let _ = stream.write_all(header.as_bytes());
-                            let _ = stream.write_all(&body);
-                        }
-                        Err(_) => {
-                            let _ = write!(stream, "HTTP/1.1 500 Internal Server Error
-Content-Length: 5
-
-Error");
-                        }
+                Ok(c) if c.starts_with(&base_canon) && c.is_file() => match fs::read(&c) {
+                    Ok(body) => {
+                        let mime = mime_for_ext(&c);
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                            mime,
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&body);
                     }
-                }
+                    Err(_) => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nError",
+                        );
+                    }
+                },
                 _ => {
-                    let _ = write!(stream, "HTTP/1.1 404 Not Found
-Content-Length: 9
-
-Not Found");
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found",
+                    );
                 }
             }
         }
     });
 
-    Ok(format!("http://127.0.0.1:{}", port))
+    *guard = Some(LiveServerHandle {
+        port,
+        root: root_arc,
+    });
+    Ok(format!("http://127.0.0.1:{port}"))
 }
-
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(ShellState::default())
+        .manage(LiveServerState::default())
         .invoke_handler(tauri::generate_handler![
             check_storage_status,
             list_directories,
@@ -1338,6 +1670,7 @@ pub fn run() {
             write_file_base64,
             create_file,
             create_dir,
+            duplicate_entry,
             delete_entry,
             rename_entry,
             search_in_workspace,
@@ -1345,6 +1678,7 @@ pub fn run() {
             stop_shell_command,
             check_termux_bridge,
             run_termux_bridge,
+            stop_termux_bridge,
             save_termux_bridge_script,
             compute_git_blobs,
             export_project_zip,
@@ -1353,4 +1687,92 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_base64_roundtrip() {
+        for sample in [
+            b"".as_slice(),
+            b"a".as_slice(),
+            b"ab".as_slice(),
+            b"abc".as_slice(),
+            b"AdCode Lightweight VS Code on Android & Linux!".as_slice(),
+            &[0u8, 127, 128, 255, 1, 2, 3],
+        ] {
+            let enc = base64_encode(sample);
+            let dec = base64_decode(&enc).expect("base64 decode ok");
+            assert_eq!(dec, sample);
+        }
+    }
+
+    #[test]
+    fn test_sha1_git_blob_known_vector() {
+        // `printf "hello world\n" | git hash-object --stdin` == 3b18e512dba79e4c8300dd08aeb37f8e728b8dad
+        assert_eq!(
+            sha1_git_blob(b"hello world\n"),
+            "3b18e512dba79e4c8300dd08aeb37f8e728b8dad"
+        );
+        // Empty git blob == e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+        assert_eq!(
+            sha1_git_blob(b""),
+            "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        );
+    }
+
+    #[test]
+    fn test_crc32_known_vector() {
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn test_contains_ignore_case_ascii_and_unicode() {
+        assert!(contains_ignore_case("fn Main_Loop() {}", "main_loop"));
+        assert!(!contains_ignore_case("short", "longer_needle"));
+        assert!(contains_ignore_case("Halo Dunia AdCode", "dunia"));
+        assert!(contains_ignore_case("Café编辑器", "café"));
+    }
+
+    #[test]
+    fn test_percent_decode() {
+        assert_eq!(percent_decode("/folder%20ku/index.html"), "/folder ku/index.html");
+        assert_eq!(percent_decode("/plain/path.js"), "/plain/path.js");
+    }
+
+    #[test]
+    fn test_split_cwd_marker() {
+        let raw = "file1.rs\n\n__ADCODE_CWD__/root/Adcode\n".to_string();
+        let (out, cwd) = split_cwd_marker(raw, "/fallback");
+        assert_eq!(out, "file1.rs\n");
+        assert_eq!(cwd, "/root/Adcode");
+    }
+
+    #[test]
+    fn test_zip_export_and_import_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("adcode_test_{}", std::process::id()));
+        let src = tmp.join("src_proj");
+        let dst = tmp.join("dst_proj");
+        let zip_file = tmp.join("proj.zip");
+        let _ = fs::remove_dir_all(&tmp);
+
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("index.html"), "<h1>AdCode</h1>").unwrap();
+        fs::write(src.join("sub/app.rs"), "fn main() {}\n").unwrap();
+
+        let exp = export_project_zip_sync(&norm(&src), &norm(&zip_file)).unwrap();
+        assert_eq!(exp.file_count, 2);
+
+        let imp = import_project_zip_sync(&norm(&zip_file), &norm(&dst)).unwrap();
+        assert_eq!(imp.file_count, 2);
+        assert_eq!(fs::read_to_string(dst.join("index.html")).unwrap(), "<h1>AdCode</h1>");
+        assert_eq!(
+            fs::read_to_string(dst.join("sub/app.rs")).unwrap(),
+            "fn main() {}\n"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

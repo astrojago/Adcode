@@ -2,9 +2,13 @@ name: Build AdCode Linux
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
+      - "fix/**"
     paths:
       - "src/**"
       - "src-tauri/**"
@@ -28,6 +32,11 @@ jobs:
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri"
+
       - name: Install Linux Tauri dependencies
         run: |
           sudo apt-get update
@@ -45,6 +54,9 @@ jobs:
 
       - name: Install npm dependencies
         run: npm install
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri Linux (.deb)
         run: npx tauri build --bundles deb

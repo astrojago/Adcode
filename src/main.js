@@ -17,26 +17,6 @@ import {
 } from "@codemirror/commands";
 import { openSearchPanel, closeSearchPanel } from "@codemirror/search";
 import { oneDark } from "@codemirror/theme-one-dark";
-
-import { rust } from "@codemirror/lang-rust";
-import { python } from "@codemirror/lang-python";
-import { javascript } from "@codemirror/lang-javascript";
-import { cpp } from "@codemirror/lang-cpp";
-import { java } from "@codemirror/lang-java";
-import { go } from "@codemirror/lang-go";
-import { html } from "@codemirror/lang-html";
-import { css } from "@codemirror/lang-css";
-import { json } from "@codemirror/lang-json";
-import { sql } from "@codemirror/lang-sql";
-import { markdown } from "@codemirror/lang-markdown";
-import { xml } from "@codemirror/lang-xml";
-import { php } from "@codemirror/lang-php";
-import { shell } from "@codemirror/legacy-modes/mode/shell";
-import { kotlin, dart, csharp } from "@codemirror/legacy-modes/mode/clike";
-import { ruby } from "@codemirror/legacy-modes/mode/ruby";
-import { lua } from "@codemirror/legacy-modes/mode/lua";
-import { yaml } from "@codemirror/legacy-modes/mode/yaml";
-import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { createSyntaxLinter } from "./lint.js";
 
 const langComp = new Compartment();
@@ -53,11 +33,56 @@ const TERM_HIST_KEY = "adcode_term_history";
 const TERMUX_CFG_KEY = "adcode_termux_cfg";
 const GIT_CFG_PREFIX = "adcode_git_cfg_";
 const GIT_LAST_TOKEN_KEY = "adcode_git_last_token";
+const SIDEBAR_OPEN_KEY = "adcode_desktop_sidebar";
 
 const RUNNABLE_EXTS = new Set([
-  "py", "js", "mjs", "ts", "rs", "c", "cpp", "sh", "bash",
+  "py", "js", "mjs", "cjs", "ts", "rs", "c", "cpp", "sh", "bash",
   "go", "php", "rb", "lua", "java", "kt", "dart",
 ]);
+
+const PREVIEWABLE_EXTS = new Set(["html", "htm", "md"]);
+
+// Lazy-loaded language definitions to keep startup RAM & JS parse time ultra-light
+const langCache = new Map();
+const langLoading = new Map();
+
+const loadLegacyMode = (loader) => loader().then((mode) => StreamLanguage.define(mode));
+
+const LANG_META = {
+  rs: { label: "Rust", color: "#dea584", load: () => import("@codemirror/lang-rust").then((m) => m.rust()) },
+  py: { label: "Python", color: "#3572a5", load: () => import("@codemirror/lang-python").then((m) => m.python()) },
+  js: { label: "JavaScript", color: "#f1e05a", load: () => import("@codemirror/lang-javascript").then((m) => m.javascript({ jsx: true })) },
+  mjs: { label: "JavaScript", color: "#f1e05a", load: () => import("@codemirror/lang-javascript").then((m) => m.javascript()) },
+  cjs: { label: "JavaScript", color: "#f1e05a", load: () => import("@codemirror/lang-javascript").then((m) => m.javascript()) },
+  jsx: { label: "JSX", color: "#61dafb", load: () => import("@codemirror/lang-javascript").then((m) => m.javascript({ jsx: true })) },
+  ts: { label: "TypeScript", color: "#3178c6", load: () => import("@codemirror/lang-javascript").then((m) => m.javascript({ typescript: true })) },
+  tsx: { label: "TSX", color: "#3178c6", load: () => import("@codemirror/lang-javascript").then((m) => m.javascript({ typescript: true, jsx: true })) },
+  c: { label: "C", color: "#a8b9cc", load: () => import("@codemirror/lang-cpp").then((m) => m.cpp()) },
+  h: { label: "C Header", color: "#a8b9cc", load: () => import("@codemirror/lang-cpp").then((m) => m.cpp()) },
+  cpp: { label: "C++", color: "#f34b7d", load: () => import("@codemirror/lang-cpp").then((m) => m.cpp()) },
+  hpp: { label: "C++ Header", color: "#f34b7d", load: () => import("@codemirror/lang-cpp").then((m) => m.cpp()) },
+  java: { label: "Java", color: "#b07219", load: () => import("@codemirror/lang-java").then((m) => m.java()) },
+  kt: { label: "Kotlin", color: "#a97bff", load: () => loadLegacyMode(() => import("@codemirror/legacy-modes/mode/clike").then((m) => m.kotlin)) },
+  dart: { label: "Dart", color: "#00b4ab", load: () => loadLegacyMode(() => import("@codemirror/legacy-modes/mode/clike").then((m) => m.dart)) },
+  cs: { label: "C#", color: "#178600", load: () => loadLegacyMode(() => import("@codemirror/legacy-modes/mode/clike").then((m) => m.csharp)) },
+  go: { label: "Go", color: "#00add8", load: () => import("@codemirror/lang-go").then((m) => m.go()) },
+  php: { label: "PHP", color: "#777bb4", load: () => import("@codemirror/lang-php").then((m) => m.php()) },
+  html: { label: "HTML", color: "#e34c26", load: () => import("@codemirror/lang-html").then((m) => m.html()) },
+  htm: { label: "HTML", color: "#e34c26", load: () => import("@codemirror/lang-html").then((m) => m.html()) },
+  css: { label: "CSS", color: "#563d7c", load: () => import("@codemirror/lang-css").then((m) => m.css()) },
+  json: { label: "JSON", color: "#cbcb41", load: () => import("@codemirror/lang-json").then((m) => m.json()) },
+  sql: { label: "SQL", color: "#e38c00", load: () => import("@codemirror/lang-sql").then((m) => m.sql()) },
+  md: { label: "Markdown", color: "#083fa1", load: () => import("@codemirror/lang-markdown").then((m) => m.markdown()) },
+  xml: { label: "XML", color: "#e37933", load: () => import("@codemirror/lang-xml").then((m) => m.xml()) },
+  svg: { label: "SVG", color: "#ffb13b", load: () => import("@codemirror/lang-xml").then((m) => m.xml()) },
+  sh: { label: "Shell", color: "#89e051", load: () => loadLegacyMode(() => import("@codemirror/legacy-modes/mode/shell").then((m) => m.shell)) },
+  bash: { label: "Bash", color: "#89e051", load: () => loadLegacyMode(() => import("@codemirror/legacy-modes/mode/shell").then((m) => m.shell)) },
+  rb: { label: "Ruby", color: "#cc342d", load: () => loadLegacyMode(() => import("@codemirror/legacy-modes/mode/ruby").then((m) => m.ruby)) },
+  lua: { label: "Lua", color: "#000080", load: () => loadLegacyMode(() => import("@codemirror/legacy-modes/mode/lua").then((m) => m.lua)) },
+  yaml: { label: "YAML", color: "#cb171e", load: () => loadLegacyMode(() => import("@codemirror/legacy-modes/mode/yaml").then((m) => m.yaml)) },
+  yml: { label: "YAML", color: "#cb171e", load: () => loadLegacyMode(() => import("@codemirror/legacy-modes/mode/yaml").then((m) => m.yaml)) },
+  toml: { label: "TOML", color: "#9c4221", load: () => loadLegacyMode(() => import("@codemirror/legacy-modes/mode/toml").then((m) => m.toml)) },
+};
 
 const defaultSettings = {
   theme: "dark",
@@ -75,6 +100,7 @@ try {
   settings = { ...defaultSettings, ...saved };
 } catch {}
 
+let desktopSidebarOpen = localStorage.getItem(SIDEBAR_OPEN_KEY) !== "false";
 let termMode = localStorage.getItem(TERM_MODE_KEY) === "termux" ? "termux" : "local";
 let termuxConfig = { url: "http://127.0.0.1:7878", token: "" };
 try {
@@ -108,15 +134,16 @@ let entries = [];
 let activePath = null;
 let selectedDir = "";
 let expandedDirs = new Set();
-const tabs = new Map(); // path -> { name, path, savedContent, dirty, state, diagnostics }
+const tabs = new Map(); // path -> { name, path, savedDoc, dirty, state, diagnostics }
 let editorView = null;
 let autoSaveTimer = null;
 let panelTab = "terminal"; // "terminal" | "problems" | "log"
 let drawerTab = "files"; // "files" | "git"
+let currentPreviewUrl = "";
 
 let gitConfig = { repo: "", branch: "main", token: "" };
-let gitChanges = []; // [{ rel_path, status: "M" | "U", localSha }]
-let gitStatusMap = new Map(); // rel_path -> "M" | "U"
+let gitChanges = []; // [{ rel_path, status: "M" | "U" | "D", localSha }]
+let gitStatusMap = new Map(); // rel_path -> "M" | "U" | "D"
 let gitRemoteTreeMap = new Map(); // rel_path -> { sha, size }
 let gitLastCommitSha = "";
 let gitLastTreeSha = "";
@@ -130,6 +157,12 @@ let projectBaseDir = "";
 let browserCurrentPath = "";
 let browserPurpose = "open"; // "open" | "pick_base" | "pick_zip"
 let entryModalConfig = null;
+let entryModalSettled = false;
+
+let quickItems = [];
+let quickSelectedIdx = 0;
+let paletteItems = [];
+let paletteSelectedIdx = 0;
 
 const SVG_CHEVRON =
   '<svg class="tree-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
@@ -141,6 +174,8 @@ const SVG_SEARCH_SM =
   '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg>';
 const SVG_MORE =
   '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>';
+
+const isDesktopViewport = () => window.innerWidth >= 768;
 
 const esc = (s) =>
   String(s)
@@ -187,41 +222,52 @@ function formatBytes(bytes) {
 
 function detectLanguage(filename) {
   const ext = getExt(filename);
-  const map = {
-    rs: { label: "Rust", color: "#dea584", ext: rust() },
-    py: { label: "Python", color: "#3572a5", ext: python() },
-    js: { label: "JavaScript", color: "#f1e05a", ext: javascript({ jsx: true }) },
-    mjs: { label: "JavaScript", color: "#f1e05a", ext: javascript() },
-    jsx: { label: "JSX", color: "#61dafb", ext: javascript({ jsx: true }) },
-    ts: { label: "TypeScript", color: "#3178c6", ext: javascript({ typescript: true }) },
-    tsx: { label: "TSX", color: "#3178c6", ext: javascript({ typescript: true, jsx: true }) },
-    c: { label: "C", color: "#a8b9cc", ext: cpp() },
-    h: { label: "C Header", color: "#a8b9cc", ext: cpp() },
-    cpp: { label: "C++", color: "#f34b7d", ext: cpp() },
-    hpp: { label: "C++ Header", color: "#f34b7d", ext: cpp() },
-    java: { label: "Java", color: "#b07219", ext: java() },
-    kt: { label: "Kotlin", color: "#a97bff", ext: StreamLanguage.define(kotlin) },
-    dart: { label: "Dart", color: "#00b4ab", ext: StreamLanguage.define(dart) },
-    cs: { label: "C#", color: "#178600", ext: StreamLanguage.define(csharp) },
-    go: { label: "Go", color: "#00add8", ext: go() },
-    php: { label: "PHP", color: "#777bb4", ext: php() },
-    html: { label: "HTML", color: "#e34c26", ext: html() },
-    htm: { label: "HTML", color: "#e34c26", ext: html() },
-    css: { label: "CSS", color: "#563d7c", ext: css() },
-    json: { label: "JSON", color: "#cbcb41", ext: json() },
-    sql: { label: "SQL", color: "#e38c00", ext: sql() },
-    md: { label: "Markdown", color: "#083fa1", ext: markdown() },
-    xml: { label: "XML", color: "#e37933", ext: xml() },
-    svg: { label: "SVG", color: "#ffb13b", ext: xml() },
-    sh: { label: "Shell", color: "#89e051", ext: StreamLanguage.define(shell) },
-    bash: { label: "Bash", color: "#89e051", ext: StreamLanguage.define(shell) },
-    rb: { label: "Ruby", color: "#cc342d", ext: StreamLanguage.define(ruby) },
-    lua: { label: "Lua", color: "#000080", ext: StreamLanguage.define(lua) },
-    yaml: { label: "YAML", color: "#cb171e", ext: StreamLanguage.define(yaml) },
-    yml: { label: "YAML", color: "#cb171e", ext: StreamLanguage.define(yaml) },
-    toml: { label: "TOML", color: "#9c4221", ext: StreamLanguage.define(toml) },
-  };
-  return map[ext] || { label: "Plain Text", color: "#8b949e", ext: [] };
+  const meta = LANG_META[ext];
+  if (!meta) return { label: "Plain Text", color: "#8b949e", ext: [] };
+  return { label: meta.label, color: meta.color, ext: langCache.get(ext) || [] };
+}
+
+async function loadLanguageExtension(filename) {
+  const ext = getExt(filename);
+  const meta = LANG_META[ext];
+  if (!meta) return [];
+  if (langCache.has(ext)) return langCache.get(ext);
+  if (langLoading.has(ext)) return langLoading.get(ext);
+
+  const p = meta
+    .load()
+    .then((loaded) => {
+      langCache.set(ext, loaded);
+      langLoading.delete(ext);
+      return loaded;
+    })
+    .catch(() => {
+      langLoading.delete(ext);
+      return [];
+    });
+  langLoading.set(ext, p);
+  return p;
+}
+
+async function ensureTabLanguage(tab) {
+  if (!tab) return;
+  const extKey = getExt(tab.name);
+  if (!LANG_META[extKey]) {
+    if (activePath === tab.path && editorView) {
+      editorView.dispatch({ effects: langComp.reconfigure([]) });
+    } else if (tab.state) {
+      tab.state = tab.state.update({ effects: langComp.reconfigure([]) }).state;
+    }
+    return;
+  }
+  const loaded = await loadLanguageExtension(tab.name);
+  if (!tabs.has(tab.path)) return;
+  if (activePath === tab.path && editorView) {
+    editorView.dispatch({ effects: langComp.reconfigure(loaded) });
+    tab.state = editorView.state;
+  } else if (tab.state) {
+    tab.state = tab.state.update({ effects: langComp.reconfigure(loaded) }).state;
+  }
 }
 
 function showToast(msg) {
@@ -434,7 +480,15 @@ function closeModal(id) {
   }
   el.classList.add("hidden");
   if (id === "preview-modal") {
-    document.getElementById("preview-frame").srcdoc = "";
+    const frame = document.getElementById("preview-frame");
+    frame.removeAttribute("srcdoc");
+    frame.src = "about:blank";
+  }
+  if (id === "entry-modal" && entryModalConfig && !entryModalSettled) {
+    entryModalSettled = true;
+    const cancelFn = entryModalConfig.onCancel;
+    entryModalConfig = null;
+    if (cancelFn) cancelFn();
   }
 }
 
@@ -444,6 +498,11 @@ function openModal(id) {
 }
 
 function closeTopOverlay() {
+  const imgOverlay = document.getElementById("adcode-img-preview-overlay");
+  if (imgOverlay) {
+    imgOverlay.remove();
+    return true;
+  }
   const ids = [
     "action-modal",
     "entry-modal",
@@ -464,7 +523,7 @@ function closeTopOverlay() {
       return true;
     }
   }
-  if (!document.getElementById("explorer-drawer").classList.contains("hidden")) {
+  if (!isDesktopViewport() && !document.getElementById("explorer-drawer").classList.contains("hidden")) {
     toggleDrawer(false);
     return true;
   }
@@ -485,12 +544,14 @@ function updateTopbarAndBreadcrumbs() {
   const crumbsEl = document.getElementById("breadcrumbs");
   const previewBtn = document.getElementById("btn-preview-html");
   const runBtn = document.getElementById("btn-run-code");
+  const sizeEl = document.getElementById("status-size");
 
   if (!workspaceRoot) {
     titleEl.textContent = "AdCode";
     crumbsEl.classList.add("hidden");
     previewBtn.classList.add("hidden");
     runBtn.classList.add("hidden");
+    sizeEl.classList.add("hidden");
     return;
   }
   if (!activePath || !tabs.has(activePath)) {
@@ -498,13 +559,18 @@ function updateTopbarAndBreadcrumbs() {
     crumbsEl.classList.add("hidden");
     previewBtn.classList.add("hidden");
     runBtn.classList.add("hidden");
+    sizeEl.classList.add("hidden");
     return;
   }
   const tab = tabs.get(activePath);
   titleEl.textContent = tab.name;
   const ext = getExt(tab.name);
-  previewBtn.classList.toggle("hidden", ext !== "html" && ext !== "htm");
+  previewBtn.classList.toggle("hidden", !PREVIEWABLE_EXTS.has(ext));
   runBtn.classList.toggle("hidden", !RUNNABLE_EXTS.has(ext));
+
+  const docLen = editorView ? editorView.state.doc.length : tab.state.doc.length;
+  sizeEl.textContent = formatBytes(docLen);
+  sizeEl.classList.remove("hidden");
 
   const rel = relToRoot(activePath);
   crumbsEl.classList.remove("hidden");
@@ -525,6 +591,10 @@ function updateCursorStatus(state) {
   const pos = state.selection.main.head;
   const line = state.doc.lineAt(pos);
   document.getElementById("status-cursor").textContent = `Ln ${line.number}, Col ${pos - line.from + 1}`;
+  const sizeEl = document.getElementById("status-size");
+  if (activePath && !sizeEl.classList.contains("hidden")) {
+    sizeEl.textContent = formatBytes(state.doc.length);
+  }
 }
 
 function syncStatusPanelHighlights() {
@@ -619,7 +689,7 @@ function setDrawerTab(name) {
   document.getElementById("drawer-git-pane").classList.toggle("hidden", name !== "git");
 }
 
-/* Terminal Engine (Local /system/bin/sh + Termux Bridge) */
+/* Terminal Engine (Local shell + Termux Bridge) */
 function saveTermuxConfig() {
   localStorage.setItem(TERMUX_CFG_KEY, JSON.stringify(termuxConfig));
 }
@@ -645,7 +715,7 @@ function appendTermMeta(text, cls = "meta") {
 }
 
 const ERR_LINK_RE =
-  /File "([^"]+)", line (\d+)|([./\w-]+\.(?:py|js|mjs|jsx|ts|tsx|rs|c|h|cpp|hpp|java|kt|dart|go|php|rb|lua|sh|html|css|json)):(\d+)(?::(\d+))?/g;
+  /File "([^"]+)", line (\d+)|([./\w-]+\.(?:py|js|mjs|cjs|jsx|ts|tsx|rs|c|h|cpp|hpp|java|kt|dart|go|php|rb|lua|sh|html|css|json)):(\d+)(?::(\d+))?/g;
 
 async function jumpToErrorLocation(rawFile, lineNum, colNum) {
   let target = null;
@@ -754,6 +824,7 @@ function buildRunCommand(filePath, ext) {
       return `python3 ${q}`;
     case "js":
     case "mjs":
+    case "cjs":
       return `node ${q}`;
     case "ts":
       return `npx tsx ${q}`;
@@ -858,7 +929,7 @@ async function runActiveFile() {
     } else {
       openBottomPanel("terminal");
       appendTermMeta(
-        `File .${ext} membutuhkan Termux Bridge (mode Local hanya mendukung shell sh).`,
+        `File .${ext} membutuhkan Termux Bridge (mode Local Android hanya mendukung shell sh).`,
         "err"
       );
       openTermuxModal();
@@ -924,8 +995,12 @@ function renderGitUI() {
     row.className = "git-change-row";
     row.innerHTML = `<span class="git-change-path">${esc(ch.rel_path)}</span><span class="git-badge-inline ${ch.status}">${ch.status}</span>`;
     row.onclick = async () => {
+      if (ch.status === "D") {
+        showToast(`File "${ch.rel_path}" telah dihapus secara lokal`);
+        return;
+      }
       await openFile(joinPath(workspaceRoot, ch.rel_path), baseName(ch.rel_path));
-      toggleDrawer(false);
+      closeDrawerOnMobile();
     };
     list.appendChild(row);
   });
@@ -1023,7 +1098,7 @@ async function scanGitStatus() {
       }
     });
     if (!isEmpty && gitRemoteTreeMap) {
-      gitRemoteTreeMap.forEach((rem, relPath) => {
+      gitRemoteTreeMap.forEach((_, relPath) => {
         if (!localPathSet.has(relPath)) {
           gitChanges.push({ rel_path: relPath, status: "D", localSha: "" });
           gitStatusMap.set(relPath, "D");
@@ -1051,13 +1126,16 @@ async function scanGitStatus() {
 }
 
 async function saveAllDirtyTabs() {
+  clearTimeout(autoSaveTimer);
   for (const [p, t] of tabs.entries()) {
     if (t.dirty) {
-      const content = p === activePath && editorView ? editorView.state.doc.toString() : t.state.doc.toString();
+      const st = p === activePath && editorView ? editorView.state : t.state;
+      const content = st.doc.toString();
       await invoke("write_file", { path: p, content });
-      t.savedContent = content;
-      t.dirty = false;
-      if (p === activePath && editorView) t.state = editorView.state;
+      t.savedDoc = st.doc;
+      const latest = p === activePath && editorView ? editorView.state : t.state;
+      t.dirty = !latest.doc.eq(t.savedDoc);
+      t.state = latest;
     }
   }
   renderTabs();
@@ -1087,10 +1165,14 @@ async function pushGitChanges() {
 
   gitBusy = true;
   try {
-    const pushedCount = gitChanges.length;
     let remaining = [...gitChanges];
-
     if (gitIsEmptyRepo) {
+      remaining = remaining.filter((ch) => ch.status !== "D");
+      if (!remaining.length) {
+        showToast("Tidak ada file baru untuk inisialisasi repo kosong");
+        return;
+      }
+      const pushedCount = remaining.length;
       const first = remaining.shift();
       setGitStatusMsg(`Inisialisasi repo (1/${pushedCount}): ${first.rel_path}`);
       const firstB64 = await invoke("read_file_base64", { path: joinPath(workspaceRoot, first.rel_path) });
@@ -1105,11 +1187,22 @@ async function pushGitChanges() {
       gitIsEmptyRepo = false;
     }
 
+    const pushedCount = gitChanges.length;
     if (remaining.length > 0) {
       const treeEntries = [];
       for (let i = 0; i < remaining.length; i++) {
         const ch = remaining[i];
         const step = pushedCount - remaining.length + i + 1;
+        if (ch.status === "D") {
+          setGitStatusMsg(`Hapus ${step}/${pushedCount}: ${ch.rel_path}`);
+          treeEntries.push({
+            path: ch.rel_path,
+            mode: "100644",
+            type: "blob",
+            sha: null,
+          });
+          continue;
+        }
         setGitStatusMsg(`Upload ${step}/${pushedCount}: ${ch.rel_path}`);
         const b64 = await invoke("read_file_base64", { path: joinPath(workspaceRoot, ch.rel_path) });
         const blob = await ghFetch(`/repos/${repo}/git/blobs`, {
@@ -1154,7 +1247,7 @@ async function pushGitChanges() {
     gitStatusMap = new Map();
     renderGitUI();
     renderTree();
-    setGitStatusMsg(`Push sukses (${pushedCount} file) · ${gitLastCommitSha.slice(0, 7)}`);
+    setGitStatusMsg(`Push sukses (${pushedCount} perubahan) · ${gitLastCommitSha.slice(0, 7)}`);
     logPanel(`Git push sukses: ${repo}@${branch} (${gitLastCommitSha.slice(0, 7)})`);
     showToast("Commit & Push berhasil!");
   } catch (err) {
@@ -1198,9 +1291,11 @@ async function pullFromGitHub() {
           if (tabs.has(full)) {
             const fresh = await invoke("read_file", { path: full });
             const st = makeEditorState(fresh, baseName(full), full);
-            tabs.get(full).savedContent = fresh;
-            tabs.get(full).dirty = false;
-            tabs.get(full).state = st;
+            const t = tabs.get(full);
+            t.savedDoc = st.doc;
+            t.dirty = false;
+            t.state = st;
+            ensureTabLanguage(t);
             if (activePath === full) switchTab(full);
           }
         }
@@ -1228,7 +1323,7 @@ function openGitConfigModal() {
   openModal("git-config-modal");
 }
 
-/* Editor State */
+/* Editor State (Zero-allocation rope equality check on keystroke) */
 function makeEditorState(content, filename, filePath = "") {
   const lang = detectLanguage(filename);
   return EditorState.create({
@@ -1243,6 +1338,20 @@ function makeEditorState(content, filename, filePath = "") {
             return true;
           },
         },
+        {
+          key: "Mod-Shift-s",
+          run: () => {
+            saveAllDirtyTabs().then(() => showToast("Semua tab tersimpan"));
+            return true;
+          },
+        },
+        {
+          key: "Shift-Alt-f",
+          run: () => {
+            formatActiveDocument();
+            return true;
+          },
+        },
       ]),
       langComp.of(lang.ext),
       themeComp.of(getThemeExt()),
@@ -1254,7 +1363,7 @@ function makeEditorState(content, filename, filePath = "") {
           const tab = tabs.get(activePath);
           if (tab) {
             const wasDirty = tab.dirty;
-            tab.dirty = update.state.doc.toString() !== tab.savedContent;
+            tab.dirty = !update.state.doc.eq(tab.savedDoc);
             tab.state = update.state;
             if (wasDirty !== tab.dirty) {
               renderTabs();
@@ -1266,10 +1375,30 @@ function makeEditorState(content, filename, filePath = "") {
             }
           }
         }
-        if (update.selectionSet) updateCursorStatus(update.state);
+        if (update.selectionSet || update.docChanged) {
+          updateCursorStatus(update.state);
+        }
       }),
     ],
   });
+}
+
+function syncWorkbenchDrawer() {
+  const drawer = document.getElementById("explorer-drawer");
+  const backdrop = document.getElementById("drawer-backdrop");
+  const inWelcome = !workspaceRoot || !document.getElementById("welcome-view").classList.contains("hidden");
+
+  if (inWelcome) {
+    drawer.classList.add("hidden");
+    backdrop.classList.add("hidden");
+    return;
+  }
+  if (isDesktopViewport()) {
+    drawer.classList.toggle("hidden", !desktopSidebarOpen);
+    backdrop.classList.add("hidden");
+  } else {
+    backdrop.classList.toggle("hidden", drawer.classList.contains("hidden"));
+  }
 }
 
 function showWelcomeView() {
@@ -1278,10 +1407,11 @@ function showWelcomeView() {
   document.getElementById("btn-save").classList.add("hidden");
   document.getElementById("btn-preview-html").classList.add("hidden");
   document.getElementById("btn-run-code").classList.add("hidden");
+  document.getElementById("status-size").classList.add("hidden");
   document.getElementById("status-cursor").textContent = "Ready";
   document.getElementById("status-lang").textContent = "AdCode";
   document.getElementById("topbar-title").textContent = "AdCode";
-  toggleDrawer(false);
+  syncWorkbenchDrawer();
   renderRecent();
 }
 
@@ -1290,6 +1420,11 @@ function showWorkspaceView() {
   document.getElementById("workspace-view").classList.remove("hidden");
   document.getElementById("tree-root-name").textContent = baseName(workspaceRoot);
   document.getElementById("drawer-ws-path").textContent = workspaceRoot;
+  if (!isDesktopViewport()) {
+    document.getElementById("explorer-drawer").classList.add("hidden");
+    document.getElementById("drawer-backdrop").classList.add("hidden");
+  }
+  syncWorkbenchDrawer();
   updateTargetDirBar();
   updateTopbarAndBreadcrumbs();
   updateSaveButton();
@@ -1297,42 +1432,64 @@ function showWorkspaceView() {
 }
 
 function toggleDrawer(open) {
-  if (!workspaceRoot) {
-    showWelcomeView();
+  if (!workspaceRoot || !document.getElementById("welcome-view").classList.contains("hidden")) {
+    if (workspaceRoot) {
+      showWorkspaceView();
+      if (!isDesktopViewport()) toggleDrawer(true);
+    }
     return;
   }
   const drawer = document.getElementById("explorer-drawer");
-  const isDesktop = window.innerWidth >= 768;
-  // Di desktop (>=768px), jangan sembunyikan otomatis kecuali dipaksa manual (forceManual)
   const show = open ?? drawer.classList.contains("hidden");
-  if (isDesktop && open === false && arguments[1] !== true) return;
-  drawer.classList.toggle("hidden", !show);
-  document.getElementById("drawer-backdrop").classList.toggle("hidden", isDesktop || !show);
+  if (isDesktopViewport()) {
+    desktopSidebarOpen = show;
+    localStorage.setItem(SIDEBAR_OPEN_KEY, String(desktopSidebarOpen));
+    drawer.classList.toggle("hidden", !show);
+    document.getElementById("drawer-backdrop").classList.add("hidden");
+  } else {
+    drawer.classList.toggle("hidden", !show);
+    document.getElementById("drawer-backdrop").classList.toggle("hidden", !show);
+  }
   if (show) updateTargetDirBar();
+}
+
+function closeDrawerOnMobile() {
+  if (!isDesktopViewport()) {
+    toggleDrawer(false);
+  }
 }
 
 async function openWorkspace(path) {
   const p = normPath(path);
-  // Guard folder induk agar sub-proyek tidak tercampur saat Git Push
-  const isParentRoot = p === "/storage/emulated/0/AdCode" || p === "/sdcard/AdCode";
+  const primaryNorm = normPath(storageStatus.primary_root);
+  const isParentRoot =
+    p === primaryNorm || p === "/storage/emulated/0/AdCode" || p === "/sdcard/AdCode";
   if (isParentRoot && workspaceRoot !== p) {
-    const okParent = confirm(
-      "Peringatan: Ini folder induk AdCode.\n\nMembuka folder induk dapat mencampur semua sub-proyek saat Git Push.\nTetap buka folder ini?"
+    const okParent = await askConfirmModal(
+      "Buka Folder Induk AdCode?",
+      `Membuka folder induk (${p}) dapat mencampur semua sub-proyek saat Git Push. Tetap buka folder ini?`,
+      "Tetap Buka",
+      false
     );
     if (!okParent) return;
   }
-  // Guard file belum disimpan (dirty) sebelum ganti workspace
+
   if (workspaceRoot && workspaceRoot !== p) {
     const dirtyTabs = [...tabs.values()].filter((t) => t.dirty);
     if (dirtyTabs.length > 0) {
-      const saveFirst = confirm(
-        `Ada ${dirtyTabs.length} file belum disimpan.\n\nKlik OK untuk Simpan Semua lalu pindah folder, atau Batal untuk pindah tanpa menyimpan.`
+      const saveFirst = await askConfirmModal(
+        `Simpan ${dirtyTabs.length} File Sebelum Pindah?`,
+        "Ada perubahan belum disimpan di workspace saat ini. Simpan semua sebelum membuka folder baru?",
+        "Simpan & Pindah",
+        false
       );
       if (saveFirst) {
         await saveAllDirtyTabs();
       }
     }
   }
+
+  clearTimeout(autoSaveTimer);
   try {
     const list = await invoke("list_files", { root: p });
     workspaceRoot = p;
@@ -1371,7 +1528,7 @@ async function openWorkspace(path) {
     } catch {}
 
     if (!restored) {
-      const firstFile = list.find((e) => !e.is_dir);
+      const firstFile = list.find((e) => !e.is_dir && !IMAGE_EXT_RE.test(e.name) && !BINARY_EXT_RE.test(e.name));
       if (firstFile) await openFile(firstFile.path, firstFile.name);
     }
   } catch (err) {
@@ -1501,7 +1658,7 @@ function renderTreeNode(node, container, depth) {
     srch.innerHTML = SVG_SEARCH_SM;
     srch.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      toggleDrawer(false);
+      closeDrawerOnMobile();
       openSearchModal(e.rel_path);
     });
 
@@ -1530,7 +1687,7 @@ function renderTreeNode(node, container, depth) {
       "tree-row" +
       (activePath === f.path ? " active" : "") +
       (errs > 0 ? " has-error" : "") +
-      (gitSt === "M" ? " git-m" : gitSt === "U" ? " git-u" : "");
+      (gitSt === "M" ? " git-m" : gitSt === "U" ? " git-u" : gitSt === "D" ? " git-d" : "");
     row.style.paddingLeft = `${22 + depth * 12}px`;
 
     const main = document.createElement("div");
@@ -1544,7 +1701,7 @@ function renderTreeNode(node, container, depth) {
     )}</span>${errHtml}${gitHtml}`;
     main.addEventListener("click", async () => {
       await openFile(f.path, f.name);
-      toggleDrawer(false);
+      closeDrawerOnMobile();
     });
 
     const acts = document.createElement("div");
@@ -1575,12 +1732,20 @@ function renderTree() {
 function renderTabs() {
   const bar = document.getElementById("tab-bar");
   bar.innerHTML = "";
+  let activeEl = null;
   for (const [path, tab] of tabs.entries()) {
     const errCount = (tab.diagnostics || []).length;
+    const isActive = path === activePath;
     const el = document.createElement("div");
-    el.className =
-      "tab" + (path === activePath ? " active" : "") + (errCount > 0 ? " has-error" : "");
+    el.className = "tab" + (isActive ? " active" : "") + (errCount > 0 ? " has-error" : "");
+    el.title = relToRoot(path) || tab.name;
     el.addEventListener("click", () => switchTab(path));
+    el.addEventListener("auxclick", (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        closeTab(path);
+      }
+    });
 
     const label = document.createElement("span");
     label.className = "tab-label";
@@ -1602,45 +1767,58 @@ function renderTabs() {
     });
     el.appendChild(closeBtn);
     bar.appendChild(el);
+    if (isActive) activeEl = el;
+  }
+  if (activeEl) {
+    activeEl.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 }
 
-
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg|ico)$/i;
-const BINARY_EXT_RE = /\.(zip|apk|deb|tar|gz|7z|rar|wasm|bin|exe|so|pdf|mp3|mp4|wav|ogg|ttf|woff2?)$/i;
+const BINARY_EXT_RE = /\.(zip|apk|deb|tar|gz|7z|rar|wasm|bin|exe|so|dll|dylib|o|a|rlib|sqlite3?|db|pdf|mp3|mp4|wav|ogg|ttf|woff2?)$/i;
 
 async function showImagePreviewModal(path, name) {
   try {
     const ext = (name.split(".").pop() || "png").toLowerCase();
-    const mime = ext === "svg" ? "image/svg+xml" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "image/" + ext;
+    const mime =
+      ext === "svg"
+        ? "image/svg+xml"
+        : ext === "jpg" || ext === "jpeg"
+        ? "image/jpeg"
+        : ext === "ico"
+        ? "image/x-icon"
+        : "image/" + ext;
     const b64 = await invoke("read_file_base64", { path });
     const old = document.getElementById("adcode-img-preview-overlay");
     if (old) old.remove();
     const ov = document.createElement("div");
     ov.id = "adcode-img-preview-overlay";
-    ov.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.88);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;";
+    ov.style.cssText =
+      "position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.88);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;";
     ov.innerHTML = `
       <div style="color:#e2e8f0;font-size:13px;margin-bottom:10px;display:flex;gap:12px;align-items:center;">
-        <span>${name}</span>
+        <span>${esc(name)}</span>
         <button id="adcode-img-close" style="background:#334155;color:#fff;border:none;border-radius:6px;padding:4px 10px;cursor:pointer;">Tutup</button>
       </div>
       <img src="data:${mime};base64,${b64}" style="max-width:92vw;max-height:78vh;border-radius:8px;box-shadow:0 8px 30px rgba(0,0,0,0.45);background:#0f172a;" />
     `;
     document.body.appendChild(ov);
     ov.querySelector("#adcode-img-close").onclick = () => ov.remove();
-    ov.onclick = (e) => { if (e.target === ov) ov.remove(); };
+    ov.onclick = (e) => {
+      if (e.target === ov) ov.remove();
+    };
   } catch (err) {
-    alert("Gagal memuat gambar: " + err);
+    showToast(`Gagal memuat gambar: ${err}`);
   }
 }
 
 async function openFile(path, name, silentSwitch = false) {
-  if (IMAGE_EXT_RE.test(name)) {
+  if (IMAGE_EXT_RE.test(name) && !silentSwitch) {
     await showImagePreviewModal(path, name);
     return;
   }
   if (BINARY_EXT_RE.test(name)) {
-    alert("File biner (" + name + ") tidak bisa dibuka di editor teks.");
+    if (!silentSwitch) showToast(`File biner (${name}) tidak bisa dibuka di editor teks`);
     return;
   }
   const p = normPath(path);
@@ -1651,12 +1829,14 @@ async function openFile(path, name, silentSwitch = false) {
   try {
     const content = await invoke("read_file", { path: p });
     const state = makeEditorState(content, name, p);
-    tabs.set(p, { name, path: p, savedContent: content, dirty: false, state, diagnostics: [] });
+    const tab = { name, path: p, savedDoc: state.doc, dirty: false, state, diagnostics: [] };
+    tabs.set(p, tab);
     switchTab(p);
+    ensureTabLanguage(tab);
     saveOpenTabsState();
     if (!silentSwitch) logPanel(`Dibuka: ${p}`);
   } catch (err) {
-    showToast(`Gagal buka file: ${err}`);
+    if (!silentSwitch) showToast(`${err}`);
   }
 }
 
@@ -1673,15 +1853,18 @@ function switchTab(path) {
 
   document.getElementById("empty-editor").classList.add("hidden");
   editorView.setState(tab.state);
+  const lang = detectLanguage(tab.name);
   editorView.dispatch({
     effects: [
+      langComp.reconfigure(lang.ext),
       themeComp.reconfigure(getThemeExt()),
       wrapComp.reconfigure(getWrapExt()),
       tabComp.reconfigure(getTabSizeExt()),
       lintComp.reconfigure(makeSyntaxLinter(tab.path, tab.name)),
     ],
   });
-  document.getElementById("status-lang").textContent = detectLanguage(tab.name).label;
+  ensureTabLanguage(tab);
+  document.getElementById("status-lang").textContent = lang.label;
   updateCursorStatus(editorView.state);
   updateTopbarAndBreadcrumbs();
   updateSaveButton();
@@ -1702,6 +1885,9 @@ function closeTab(path, force = false) {
       () => closeTab(path, true)
     );
     return;
+  }
+  if (activePath === path) {
+    clearTimeout(autoSaveTimer);
   }
   tabs.delete(path);
   if (activePath === path) {
@@ -1725,13 +1911,15 @@ function closeTab(path, force = false) {
 }
 
 async function saveActiveFile(isAuto = false) {
-  if (!activePath || !tabs.has(activePath)) return;
+  if (!activePath || !tabs.has(activePath) || !editorView) return;
+  clearTimeout(autoSaveTimer);
   const tab = tabs.get(activePath);
-  const content = editorView.state.doc.toString();
+  const savedState = editorView.state;
+  const content = savedState.doc.toString();
   try {
     await invoke("write_file", { path: activePath, content });
-    tab.savedContent = content;
-    tab.dirty = false;
+    tab.savedDoc = savedState.doc;
+    tab.dirty = !editorView.state.doc.eq(tab.savedDoc);
     tab.state = editorView.state;
     renderTabs();
     updateSaveButton();
@@ -1740,6 +1928,45 @@ async function saveActiveFile(isAuto = false) {
     showToast(`Gagal simpan: ${err}`);
     logPanel(`Error simpan: ${err}`);
   }
+}
+
+/* Built-in Lightweight Document Formatter */
+function formatActiveDocument() {
+  if (!activePath || !editorView || !tabs.has(activePath)) return;
+  const tab = tabs.get(activePath);
+  const ext = getExt(tab.name);
+  const raw = editorView.state.doc.toString();
+  let formatted = raw;
+
+  if (ext === "json") {
+    try {
+      formatted = JSON.stringify(JSON.parse(raw), null, settings.tabSize) + "\n";
+    } catch (err) {
+      showToast(`JSON belum valid: ${err.message}`);
+      return;
+    }
+  } else {
+    const spaces = " ".repeat(settings.tabSize);
+    formatted = raw
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((line) => line.replace(/\t/g, spaces).replace(/[ \t]+$/, ""))
+      .join("\n");
+    if (formatted.length > 0 && !formatted.endsWith("\n")) {
+      formatted += "\n";
+    }
+  }
+
+  if (formatted === raw) {
+    showToast("Dokumen sudah rapi");
+    return;
+  }
+  const cursor = Math.min(editorView.state.selection.main.head, formatted.length);
+  editorView.dispatch({
+    changes: { from: 0, to: editorView.state.doc.length, insert: formatted },
+    selection: { anchor: cursor },
+  });
+  showToast("Dokumen dirapikan");
 }
 
 function expandParents(fullPath) {
@@ -1759,7 +1986,7 @@ function openExportZipModal() {
   const defaultZip = `${baseName(workspaceRoot)}.zip`;
   openEntryModal({
     title: "Export ZIP Proyek",
-    desc: "Folder .git, node_modules, dan target otomatis dilewati.",
+    desc: "Folder .git, node_modules, target, .venv, dan .gradle otomatis dilewati.",
     initialValue: defaultZip,
     placeholder: "nama-proyek.zip",
     submitLabel: "Export",
@@ -1799,9 +2026,10 @@ function openImportZipPrompt(zipPath) {
   });
 }
 
-/* Entry Modal Helpers */
+/* Entry Modal & Async Confirm Helpers */
 function openEntryModal(cfg) {
   entryModalConfig = cfg;
+  entryModalSettled = false;
   document.getElementById("entry-modal-title").textContent = cfg.title;
   document.getElementById("entry-modal-desc").textContent = cfg.desc || "";
   const input = document.getElementById("entry-modal-input");
@@ -1828,14 +2056,28 @@ function openEntryModal(cfg) {
   if (!cfg.hideInput) setTimeout(() => input.focus(), 60);
 }
 
-function openConfirmModal(title, desc, btnLabel, onConfirm) {
+function openConfirmModal(title, desc, btnLabel, onConfirm, danger = true) {
   openEntryModal({
     title,
     desc,
     hideInput: true,
-    danger: true,
+    danger,
     submitLabel: btnLabel,
     onSubmit: async () => await onConfirm(),
+  });
+}
+
+function askConfirmModal(title, desc, btnLabel = "Lanjutkan", danger = false) {
+  return new Promise((resolve) => {
+    openEntryModal({
+      title,
+      desc,
+      hideInput: true,
+      danger,
+      submitLabel: btnLabel,
+      onSubmit: async () => resolve(true),
+      onCancel: () => resolve(false),
+    });
   });
 }
 
@@ -1853,7 +2095,7 @@ function openCreateFileModal(baseDir) {
       expandParents(created);
       await refreshFiles();
       await openFile(created, baseName(created));
-      toggleDrawer(false);
+      closeDrawerOnMobile();
       showToast(`Dibuat: ${baseName(created)}`);
     },
   });
@@ -1889,22 +2131,55 @@ function openRenameModal(entry) {
     previewFn: (v) => `Hasil: ${joinPath(dir, v || entry.name)}`,
     onSubmit: async (val) => {
       if (!val || val === entry.name) return;
+      const oldRoot = entry.path;
       const target = await invoke("rename_entry", {
-        oldPath: entry.path,
+        oldPath: oldRoot,
         newPath: joinPath(dir, val),
       });
-      if (tabs.has(entry.path)) {
-        const t = tabs.get(entry.path);
-        tabs.delete(entry.path);
-        t.path = target;
-        t.name = baseName(target);
-        tabs.set(target, t);
-        if (activePath === entry.path) {
-          activePath = target;
-          switchTab(target);
+
+      // Sinkronkan tab yang terbuka baik untuk file tunggal maupun isi folder
+      const movedEntries = [];
+      for (const [k, t] of tabs.entries()) {
+        if (k === oldRoot) {
+          movedEntries.push({ oldKey: k, newKey: target, tab: t });
+        } else if (k.startsWith(oldRoot + "/")) {
+          movedEntries.push({
+            oldKey: k,
+            newKey: target + k.slice(oldRoot.length),
+            tab: t,
+          });
         }
+      }
+      for (const { oldKey, newKey, tab } of movedEntries) {
+        tabs.delete(oldKey);
+        tab.path = newKey;
+        tab.name = baseName(newKey);
+        tabs.set(newKey, tab);
+        ensureTabLanguage(tab);
+        if (activePath === oldKey) {
+          activePath = newKey;
+        }
+      }
+
+      if (selectedDir === oldRoot) selectedDir = target;
+      else if (selectedDir.startsWith(oldRoot + "/")) {
+        selectedDir = target + selectedDir.slice(oldRoot.length);
+      }
+
+      const nextExpanded = new Set();
+      for (const d of expandedDirs) {
+        if (d === oldRoot) nextExpanded.add(target);
+        else if (d.startsWith(oldRoot + "/")) nextExpanded.add(target + d.slice(oldRoot.length));
+        else nextExpanded.add(d);
+      }
+      expandedDirs = nextExpanded;
+
+      if (activePath && tabs.has(activePath)) {
+        switchTab(activePath);
+      } else {
         renderTabs();
         updateTopbarAndBreadcrumbs();
+        saveOpenTabsState();
       }
       await refreshFiles();
       showToast("Berhasil diubah");
@@ -1956,8 +2231,22 @@ function openActionSheet(entry) {
     items.push({
       label: "Search di folder ini",
       fn: () => {
-        toggleDrawer(false);
+        closeDrawerOnMobile();
         openSearchModal(entry.rel_path);
+      },
+    });
+  } else {
+    items.push({
+      label: "Duplicate File",
+      fn: async () => {
+        try {
+          const dupPath = await invoke("duplicate_entry", { path: entry.path });
+          await refreshFiles();
+          await openFile(dupPath, baseName(dupPath));
+          showToast(`Diduplikasi: ${baseName(dupPath)}`);
+        } catch (err) {
+          showToast(`Gagal duplikasi: ${err}`);
+        }
       },
     });
   }
@@ -1969,7 +2258,7 @@ function openActionSheet(entry) {
     fn: () =>
       openConfirmModal(
         `Hapus "${entry.name}"?`,
-        "Data akan terhapus permanen dari penyimpanan HP.",
+        "Data akan terhapus permanen dari penyimpanan.",
         "Hapus",
         async () => {
           await invoke("delete_entry", { path: entry.path });
@@ -1988,6 +2277,8 @@ function openTabMenu() {
   if (!tabs.size) return;
   const items = [
     { label: "Save Active", fn: () => saveActiveFile(false) },
+    { label: "Save All Tabs", fn: () => saveAllDirtyTabs().then(() => showToast("Semua tab tersimpan")) },
+    { label: "Format Document", fn: () => formatActiveDocument() },
     { label: "Close Active", fn: () => activePath && closeTab(activePath) },
     {
       label: "Close Others",
@@ -2002,7 +2293,7 @@ function openTabMenu() {
   openSheet("Tab Options", `${tabs.size} tab terbuka`, items);
 }
 
-/* Search & Quick Open */
+/* Search, Quick Open, & Go to Symbol (@) */
 function updateSearchScopeDropdown(preselectRel = "") {
   const select = document.getElementById("search-scope");
   const cur = preselectRel !== "" ? preselectRel : select.value || "";
@@ -2092,10 +2383,106 @@ async function runWorkspaceSearch() {
   }
 }
 
+function extractDocumentSymbols() {
+  if (!activePath || !editorView || !tabs.has(activePath)) return [];
+  const doc = editorView.state.doc;
+  if (doc.length > 300000) return [];
+  const ext = getExt(tabs.get(activePath).name);
+  const lines = doc.toString().split("\n");
+  const out = [];
+
+  const patterns =
+    ext === "md"
+      ? [{ kind: "Heading", re: /^(#{1,6})\s+(.+)$/, idx: 2 }]
+      : [
+          { kind: "fn", re: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)/, idx: 1 },
+          { kind: "type", re: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type|mod)\s+([A-Za-z_]\w*)/, idx: 1 },
+          { kind: "impl", re: /^\s*impl(?:<[^>]+>)?\s+([A-Za-z_][\w:<>, ]*?)(?:\s*\{|$)/, idx: 1 },
+          { kind: "def", re: /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/, idx: 1 },
+          { kind: "class", re: /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/, idx: 1 },
+          { kind: "func", re: /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)/, idx: 1 },
+          { kind: "func", re: /^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)/, idx: 1 },
+          { kind: "const", re: /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/, idx: 1 },
+        ];
+
+  for (let i = 0; i < lines.length && out.length < 150; i++) {
+    const line = lines[i];
+    for (const p of patterns) {
+      const m = line.match(p.re);
+      if (m && m[p.idx]) {
+        out.push({ name: m[p.idx].trim(), kind: p.kind, line: i + 1 });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function updateModalListSelection(listEl, idx) {
+  const rows = listEl.querySelectorAll(".modal-item[data-selectable='1']");
+  rows.forEach((r, i) => {
+    const sel = i === idx;
+    r.classList.toggle("selected", sel);
+    if (sel) r.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function openQuickModal(initialValue = "") {
+  if (!workspaceRoot && !initialValue.startsWith("@")) {
+    return showToast("Buka folder dulu");
+  }
+  const inp = document.getElementById("quick-input");
+  inp.value = initialValue;
+  renderQuickOpen(initialValue);
+  openModal("quick-open-modal");
+  setTimeout(() => {
+    inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+  }, 60);
+}
+
 function renderQuickOpen(filter = "") {
   const list = document.getElementById("quick-list");
   list.innerHTML = "";
-  const q = filter.trim().toLowerCase();
+  quickItems = [];
+  quickSelectedIdx = 0;
+
+  const raw = String(filter || "");
+  if (raw.startsWith("@")) {
+    const symQuery = raw.slice(1).trim().toLowerCase();
+    const syms = extractDocumentSymbols().filter(
+      (s) => !symQuery || s.name.toLowerCase().includes(symQuery)
+    );
+    if (!syms.length) {
+      list.innerHTML = '<div class="modal-item"><small>Tidak ada simbol ditemukan di file aktif.</small></div>';
+      return;
+    }
+    syms.forEach((s, idx) => {
+      const action = () => {
+        closeModal("quick-open-modal");
+        if (editorView) {
+          const info = editorView.state.doc.line(Math.min(s.line, editorView.state.doc.lines));
+          editorView.dispatch({ selection: { anchor: info.from }, scrollIntoView: true });
+          editorView.focus();
+        }
+      };
+      quickItems.push(action);
+      const row = document.createElement("div");
+      row.className = "modal-item" + (idx === 0 ? " selected" : "");
+      row.dataset.selectable = "1";
+      row.innerHTML = `
+        <div class="modal-item-top">
+          <strong>${esc(s.name)}</strong>
+          <span class="hit-badge">${esc(s.kind)} · Ln ${s.line}</span>
+        </div>
+      `;
+      row.onclick = action;
+      list.appendChild(row);
+    });
+    return;
+  }
+
+  const q = raw.trim().toLowerCase();
   const matched = entries
     .filter((e) => !e.is_dir && (!q || e.rel_path.toLowerCase().includes(q)))
     .slice(0, 80);
@@ -2103,24 +2490,155 @@ function renderQuickOpen(filter = "") {
     list.innerHTML = '<div class="modal-item"><small>File tidak ditemukan.</small></div>';
     return;
   }
-  matched.forEach((f) => {
-    const row = document.createElement("div");
-    row.className = "modal-item";
-    row.innerHTML = `<strong>${esc(f.name)}</strong><small>${esc(f.rel_path)}</small>`;
-    row.onclick = async () => {
+  matched.forEach((f, idx) => {
+    const action = async () => {
       closeModal("quick-open-modal");
       await openFile(f.path, f.name);
     };
+    quickItems.push(action);
+    const row = document.createElement("div");
+    row.className = "modal-item" + (idx === 0 ? " selected" : "");
+    row.dataset.selectable = "1";
+    row.innerHTML = `<strong>${esc(f.name)}</strong><small>${esc(f.rel_path)}</small>`;
+    row.onclick = action;
     list.appendChild(row);
   });
 }
 
-/* HTML Live Preview */
+/* Built-in Zero-Dependency Markdown Renderer & Rust Live Server HTML Preview */
+function renderMarkdownToHtml(mdText) {
+  const isDark = settings.theme === "dark";
+  const lines = String(mdText || "").replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let inCode = false;
+  let codeBuf = [];
+  let inList = false;
+
+  const fmtInline = (s) =>
+    esc(s)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+
+  const closeList = () => {
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+  };
+
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      closeList();
+      if (!inCode) {
+        inCode = true;
+        codeBuf = [];
+      } else {
+        out.push(`<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`);
+        inCode = false;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeBuf.push(line);
+      continue;
+    }
+    const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
+    if (hMatch) {
+      closeList();
+      const lvl = hMatch[1].length;
+      out.push(`<h${lvl}>${fmtInline(hMatch[2])}</h${lvl}>`);
+      continue;
+    }
+    if (/^---+$/.test(line.trim())) {
+      closeList();
+      out.push("<hr/>");
+      continue;
+    }
+    const liMatch = line.match(/^\s*[-*+]\s+(.+)$/);
+    if (liMatch) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push(`<li>${fmtInline(liMatch[1])}</li>`);
+      continue;
+    }
+    if (line.startsWith("> ")) {
+      closeList();
+      out.push(`<blockquote>${fmtInline(line.slice(2))}</blockquote>`);
+      continue;
+    }
+    if (!line.trim()) {
+      closeList();
+      continue;
+    }
+    closeList();
+    out.push(`<p>${fmtInline(line)}</p>`);
+  }
+  closeList();
+  if (inCode) out.push(`<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`);
+
+  return `<!doctype html><html><head><meta charset="utf-8"/><style>
+    body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.6;padding:20px 24px;max-width:760px;margin:0 auto;background:${isDark ? "#1f1f1f" : "#ffffff"};color:${isDark ? "#e2e8f0" : "#1f2937"};}
+    h1,h2,h3{margin:1.1em 0 0.45em;line-height:1.25;}
+    h1,h2{border-bottom:1px solid ${isDark ? "#333" : "#e5e7eb"};padding-bottom:6px;}
+    p,ul,blockquote,pre{margin:0.65em 0;}
+    ul{padding-left:22px;}
+    code{font-family:monospace;background:${isDark ? "#2d2d30" : "#f3f4f6"};padding:2px 5px;border-radius:4px;font-size:0.9em;}
+    pre{background:${isDark ? "#161618" : "#f3f4f6"};padding:12px;border-radius:6px;overflow-x:auto;}
+    pre code{background:none;padding:0;}
+    blockquote{border-left:3px solid #0078d4;padding-left:12px;color:${isDark ? "#9ca3af" : "#4b5563"};}
+    a{color:#3794ff;}
+    hr{border:none;border-top:1px solid ${isDark ? "#333" : "#e5e7eb"};margin:16px 0;}
+  </style></head><body>${out.join("\n")}</body></html>`;
+}
+
 async function openHtmlPreview() {
-  if (!activePath || !editorView) return;
+  if (!activePath || !editorView || !tabs.has(activePath)) return;
+  const tab = tabs.get(activePath);
+  const ext = getExt(tab.name);
+  const frame = document.getElementById("preview-frame");
+  const urlBtn = document.getElementById("btn-preview-url");
+  currentPreviewUrl = "";
+  urlBtn.classList.add("hidden");
+
+  if (ext === "md") {
+    document.getElementById("preview-title").textContent = `Markdown: ${tab.name}`;
+    frame.setAttribute("sandbox", "allow-scripts allow-forms allow-modals");
+    frame.removeAttribute("src");
+    frame.srcdoc = renderMarkdownToHtml(editorView.state.doc.toString());
+    openModal("preview-modal");
+    return;
+  }
+
+  // Gunakan Rust Built-in Live Server jika berada di dalam workspace
+  if (workspaceRoot && activePath.startsWith(workspaceRoot + "/")) {
+    try {
+      await saveAllDirtyTabs();
+      const baseUrl = await invoke("start_live_server", { root: workspaceRoot });
+      const rel = relToRoot(activePath);
+      const liveUrl = `${baseUrl}/${encodeRepoPath(rel)}`;
+      currentPreviewUrl = liveUrl;
+
+      document.getElementById("preview-title").textContent = `Live: ${tab.name}`;
+      urlBtn.textContent = baseUrl.replace(/^http:\/\//, "");
+      urlBtn.classList.remove("hidden");
+
+      frame.removeAttribute("srcdoc");
+      frame.setAttribute("sandbox", "allow-scripts allow-forms allow-same-origin allow-modals");
+      frame.src = `${liveUrl}?t=${Date.now()}`;
+      openModal("preview-modal");
+      return;
+    } catch (err) {
+      logPanel(`Fallback preview srcdoc (${err})`);
+    }
+  }
+
+  // Fallback srcdoc aman (pakai callback replacement agar pola $& di JS/CSS tidak rusak)
   const dir = parentPath(activePath);
-  const rawHtml = editorView.state.doc.toString();
-  let built = rawHtml;
+  let built = editorView.state.doc.toString();
 
   const readLocal = async (ref) => {
     if (/^(https?:|data:|\/\/)/i.test(ref)) return null;
@@ -2138,7 +2656,7 @@ async function openHtmlPreview() {
   for (const m of cssMatches) {
     if (!/stylesheet/i.test(m[0])) continue;
     const cssText = await readLocal(m[1]);
-    if (cssText !== null) built = built.replace(m[0], `<style>\n${cssText}\n</style>`);
+    if (cssText !== null) built = built.replace(m[0], () => `<style>\n${cssText}\n</style>`);
   }
 
   const jsMatches = [...built.matchAll(/<script[^>]*src=["']([^"']+)["'][^>]*>\s*<\/script>/gi)];
@@ -2146,12 +2664,14 @@ async function openHtmlPreview() {
     const jsText = await readLocal(m[1]);
     if (jsText !== null) {
       const safe = jsText.replace(/<\/script/gi, "<\\/script");
-      built = built.replace(m[0], `<script>\n${safe}\n</script>`);
+      built = built.replace(m[0], () => `<script>\n${safe}\n</script>`);
     }
   }
 
   document.getElementById("preview-title").textContent = `Preview: ${baseName(activePath)}`;
-  document.getElementById("preview-frame").srcdoc = built;
+  frame.setAttribute("sandbox", "allow-scripts allow-forms allow-modals");
+  frame.removeAttribute("src");
+  frame.srcdoc = built;
   openModal("preview-modal");
 }
 
@@ -2161,7 +2681,7 @@ function renderBrowserShortcuts() {
   bar.innerHTML = "";
   const list = [
     { label: "AdCode", path: storageStatus.primary_root },
-    { label: "Storage", path: storageStatus.storage_base },
+    { label: "Home/Storage", path: storageStatus.storage_base },
     { label: "Download", path: storageStatus.downloads_dir || `${storageStatus.storage_base}/Download` },
     { label: "Documents", path: storageStatus.documents_dir || `${storageStatus.storage_base}/Documents` },
   ];
@@ -2240,7 +2760,7 @@ function openFolderBrowser(purpose) {
   renderBrowserShortcuts();
   const start =
     purpose === "pick_zip"
-      ? (storageStatus.downloads_dir || `${storageStatus.storage_base}/Download`)
+      ? storageStatus.downloads_dir || `${storageStatus.storage_base}/Download`
       : purpose === "pick_base"
       ? projectBaseDir || storageStatus.primary_root
       : storageStatus.primary_root;
@@ -2250,7 +2770,7 @@ function openFolderBrowser(purpose) {
 
 function openNewProjectModal() {
   if (!storageStatus.has_primary_access) {
-    showToast("Aktifkan izin Akses semua file dulu");
+    showToast("Aktifkan izin penyimpanan terlebih dahulu");
   }
   projectBaseDir = projectBaseDir || storageStatus.primary_root;
   document.getElementById("project-base-preview").textContent = projectBaseDir;
@@ -2262,26 +2782,30 @@ function openNewProjectModal() {
 
 /* Command Palette */
 const commands = [
-  { label: "Open Terminal", action: () => openBottomPanel("terminal") },
+  { label: "Open Terminal (Ctrl+`)", action: () => openBottomPanel("terminal") },
   { label: "Open Output Log", action: () => openBottomPanel("log") },
   { label: "Open Problems Panel", action: () => openBottomPanel("problems") },
-  { label: "Run Active File", action: () => runActiveFile() },
-  { label: "Setup Termux Bridge", action: () => openTermuxModal() },
+  { label: "Run Active File (F5)", action: () => runActiveFile() },
+  { label: "Live Preview HTML / Markdown", action: () => activePath && openHtmlPreview() },
+  { label: "Format Document (Shift+Alt+F)", action: () => formatActiveDocument() },
+  { label: "Go to Symbol in File (Ctrl+Shift+O)", action: () => activePath && openQuickModal("@") },
+  { label: "Go to Line (Ctrl+G)", action: () => openGoToLineModal() },
+  { label: "Quick Open File (Ctrl+P)", action: () => openQuickModal("") },
+  { label: "Search in Folder (Ctrl+Shift+F)", action: () => openSearchModal("") },
+  { label: "Save File (Ctrl+S)", action: () => saveActiveFile(false) },
+  { label: "Save All Tabs (Ctrl+Shift+S)", action: () => saveAllDirtyTabs().then(() => showToast("Semua tab tersimpan")) },
+  { label: "New File", action: () => workspaceRoot && openCreateFileModal(selectedDir || workspaceRoot) },
+  { label: "New Folder", action: () => workspaceRoot && openCreateDirModal(selectedDir || workspaceRoot) },
   { label: "Source Control (Git)", action: () => { if (workspaceRoot) { setDrawerTab("git"); toggleDrawer(true); } } },
   { label: "GitHub Sync Config", action: () => openGitConfigModal() },
+  { label: "Setup Termux Bridge", action: () => openTermuxModal() },
   { label: "Export Project ZIP", action: () => openExportZipModal() },
   { label: "Import ZIP Project", action: () => openFolderBrowser("pick_zip") },
   { label: "New Project Folder", action: () => openNewProjectModal() },
   { label: "Open Folder", action: () => openFolderBrowser("open") },
-  { label: "Quick Open File", action: () => workspaceRoot && document.getElementById("btn-quick-open").click() },
-  { label: "New File", action: () => workspaceRoot && openCreateFileModal(selectedDir || workspaceRoot) },
-  { label: "New Folder", action: () => workspaceRoot && openCreateDirModal(selectedDir || workspaceRoot) },
-  { label: "Save File", action: () => saveActiveFile(false) },
-  { label: "Search in Folder", action: () => openSearchModal("") },
-  { label: "Find & Replace in File", action: () => activePath && openSearchPanel(editorView) },
+  { label: "Find & Replace in File (Ctrl+F)", action: () => activePath && openSearchPanel(editorView) },
   { label: "Close Find Panel", action: () => editorView && closeSearchPanel(editorView) },
-  { label: "Go to Line", action: () => openGoToLineModal() },
-  { label: "Toggle Comment Line", action: () => activePath && toggleComment(editorView) },
+  { label: "Toggle Comment Line (Ctrl+/)", action: () => activePath && toggleComment(editorView) },
   { label: "Duplicate Line", action: () => activePath && copyLineDown(editorView) },
   { label: "Select All", action: () => activePath && selectAll(editorView) },
   { label: "Fold All", action: () => activePath && foldAll(editorView) },
@@ -2294,7 +2818,6 @@ const commands = [
       reconfigureEditorSettings();
     },
   },
-  { label: "Preview HTML", action: () => activePath && openHtmlPreview() },
   { label: "Editor Settings", action: () => openModal("settings-modal") },
   { label: "Back to Welcome", action: () => showWelcomeView() },
 ];
@@ -2302,17 +2825,22 @@ const commands = [
 function renderPalette(filter = "") {
   const list = document.getElementById("palette-list");
   list.innerHTML = "";
+  paletteItems = [];
+  paletteSelectedIdx = 0;
   const q = filter.toLowerCase();
   commands
     .filter((c) => c.label.toLowerCase().includes(q))
-    .forEach((cmd) => {
-      const item = document.createElement("div");
-      item.className = "modal-item";
-      item.textContent = cmd.label;
-      item.onclick = () => {
+    .forEach((cmd, idx) => {
+      const run = () => {
         closeModal("palette-modal");
         cmd.action();
       };
+      paletteItems.push(run);
+      const item = document.createElement("div");
+      item.className = "modal-item" + (idx === 0 ? " selected" : "");
+      item.dataset.selectable = "1";
+      item.textContent = cmd.label;
+      item.onclick = run;
       list.appendChild(item);
     });
 }
@@ -2354,6 +2882,31 @@ function setupAccessoryBar() {
   });
 }
 
+function setupBottomPanelResizer() {
+  const resizer = document.getElementById("panel-resizer");
+  const panel = document.getElementById("bottom-panel");
+  if (!resizer || !panel) return;
+
+  let dragging = false;
+  resizer.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    dragging = true;
+    panel.classList.remove("maximized");
+    resizer.setPointerCapture(e.pointerId);
+  });
+  resizer.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const wsRect = document.getElementById("workspace-view").getBoundingClientRect();
+    const newH = Math.max(110, Math.min(wsRect.height * 0.8, wsRect.bottom - e.clientY - 24));
+    document.documentElement.style.setProperty("--panel-h", `${Math.round(newH)}px`);
+  });
+  const stopDrag = () => {
+    dragging = false;
+  };
+  resizer.addEventListener("pointerup", stopDrag);
+  resizer.addEventListener("pointercancel", stopDrag);
+}
+
 function bindEvents() {
   [
     "search-modal", "quick-open-modal", "palette-modal", "project-modal",
@@ -2366,8 +2919,34 @@ function bindEvents() {
     });
   });
 
+  // Horizontal mouse-wheel scroll on tab strip for Desktop/Linux
+  document.getElementById("tab-bar").addEventListener(
+    "wheel",
+    (e) => {
+      if (e.deltaY !== 0) {
+        e.currentTarget.scrollLeft += e.deltaY;
+      }
+    },
+    { passive: true }
+  );
+
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") return closeTopOverlay();
+    if (e.key === "Escape") {
+      if (closeTopOverlay()) e.preventDefault();
+      return;
+    }
+    if (e.key === "F5") {
+      e.preventDefault();
+      runActiveFile();
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "w") {
+      if (activePath) {
+        e.preventDefault();
+        closeTab(activePath);
+      }
+      return;
+    }
     if (!(e.ctrlKey || e.metaKey)) return;
     const k = e.key.toLowerCase();
     if (k === "p" && e.shiftKey) {
@@ -2375,7 +2954,18 @@ function bindEvents() {
       document.getElementById("btn-palette").click();
     } else if (k === "p" && !e.shiftKey) {
       e.preventDefault();
-      document.getElementById("btn-quick-open").click();
+      openQuickModal("");
+    } else if (k === "o" && e.shiftKey) {
+      e.preventDefault();
+      if (activePath) openQuickModal("@");
+    } else if (k === "g" && !e.shiftKey) {
+      e.preventDefault();
+      openGoToLineModal();
+    } else if (k === "w" && !e.shiftKey) {
+      if (activePath) {
+        e.preventDefault();
+        closeTab(activePath);
+      }
     } else if (k === "f" && e.shiftKey) {
       e.preventDefault();
       openSearchModal("");
@@ -2390,21 +2980,14 @@ function bindEvents() {
 
   // Topbar
   document.getElementById("btn-explorer").onclick = () => toggleDrawer();
-  document.getElementById("btn-close-drawer").onclick = () => toggleDrawer(false, true);
+  document.getElementById("btn-close-drawer").onclick = () => toggleDrawer(false);
   document.getElementById("drawer-backdrop").onclick = () => toggleDrawer(false);
   document.getElementById("btn-save").onclick = () => saveActiveFile(false);
   document.getElementById("btn-search").onclick = () => openSearchModal("");
   document.getElementById("btn-run-code").onclick = () => runActiveFile();
   document.getElementById("btn-preview-html").onclick = () => openHtmlPreview();
   document.getElementById("btn-settings").onclick = () => openModal("settings-modal");
-  document.getElementById("btn-quick-open").onclick = () => {
-    if (!workspaceRoot) return showToast("Buka folder dulu");
-    renderQuickOpen("");
-    const inp = document.getElementById("quick-input");
-    inp.value = "";
-    openModal("quick-open-modal");
-    setTimeout(() => inp.focus(), 60);
-  };
+  document.getElementById("btn-quick-open").onclick = () => openQuickModal("");
   document.getElementById("btn-palette").onclick = () => {
     renderPalette("");
     const inp = document.getElementById("palette-input");
@@ -2436,7 +3019,7 @@ function bindEvents() {
     showToast("Diperbarui");
   };
   document.getElementById("btn-switch-workspace").onclick = () => {
-    toggleDrawer(false);
+    closeDrawerOnMobile();
     openFolderBrowser("open");
   };
   document.getElementById("btn-go-welcome").onclick = () => showWelcomeView();
@@ -2480,6 +3063,9 @@ function bindEvents() {
   document.getElementById("tab-btn-terminal").onclick = () => setPanelTab("terminal");
   document.getElementById("tab-btn-problems").onclick = () => setPanelTab("problems");
   document.getElementById("tab-btn-log").onclick = () => setPanelTab("log");
+  document.getElementById("btn-max-panel").onclick = () => {
+    document.getElementById("bottom-panel").classList.toggle("maximized");
+  };
   document.getElementById("btn-close-panel").onclick = () => {
     document.getElementById("bottom-panel").classList.add("hidden");
     syncStatusPanelHighlights();
@@ -2499,7 +3085,10 @@ function bindEvents() {
     termMode = "local";
     localStorage.setItem(TERM_MODE_KEY, termMode);
     updateTermUI();
-    appendTermMeta("Mode: Local (/system/bin/sh)", "meta");
+    appendTermMeta(
+      storageStatus.platform === "android" ? "Mode: Local (/system/bin/sh)" : "Mode: Linux Shell",
+      "meta"
+    );
   };
   document.getElementById("btn-term-mode-termux").onclick = () => {
     termMode = "termux";
@@ -2510,11 +3099,18 @@ function bindEvents() {
   };
   document.getElementById("btn-termux-setup").onclick = () => openTermuxModal();
   document.getElementById("btn-term-stop").onclick = async () => {
-    if (termMode === "local") {
-      await invoke("stop_shell_command");
-      showToast("Menghentikan perintah...");
-    } else {
-      showToast("Stop hanya mendukung mode Local (Termux timeout 60 detik)");
+    try {
+      if (termMode === "local") {
+        await invoke("stop_shell_command");
+      } else {
+        await invoke("stop_termux_bridge", {
+          url: termuxConfig.url,
+          token: termuxConfig.token,
+        });
+      }
+      showToast("Menghentikan proses...");
+    } catch (err) {
+      showToast(`Gagal hentikan: ${err}`);
     }
   };
   document.getElementById("btn-term-clear").onclick = () => {
@@ -2630,14 +3226,46 @@ function bindEvents() {
     };
   });
 
-  // Quick Open & Palette
+  // Quick Open & Palette (with ArrowUp/ArrowDown/Enter navigation)
   document.getElementById("btn-close-quick").onclick = () => closeModal("quick-open-modal");
   document.getElementById("btn-done-quick").onclick = () => closeModal("quick-open-modal");
-  document.getElementById("quick-input").addEventListener("input", (e) => renderQuickOpen(e.target.value));
+  const quickInp = document.getElementById("quick-input");
+  quickInp.addEventListener("input", (e) => renderQuickOpen(e.target.value));
+  quickInp.addEventListener("keydown", (e) => {
+    if (!quickItems.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      quickSelectedIdx = (quickSelectedIdx + 1) % quickItems.length;
+      updateModalListSelection(document.getElementById("quick-list"), quickSelectedIdx);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      quickSelectedIdx = (quickSelectedIdx - 1 + quickItems.length) % quickItems.length;
+      updateModalListSelection(document.getElementById("quick-list"), quickSelectedIdx);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      quickItems[quickSelectedIdx]?.();
+    }
+  });
 
   document.getElementById("btn-close-palette").onclick = () => closeModal("palette-modal");
   document.getElementById("btn-done-palette").onclick = () => closeModal("palette-modal");
-  document.getElementById("palette-input").addEventListener("input", (e) => renderPalette(e.target.value));
+  const palInp = document.getElementById("palette-input");
+  palInp.addEventListener("input", (e) => renderPalette(e.target.value));
+  palInp.addEventListener("keydown", (e) => {
+    if (!paletteItems.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      paletteSelectedIdx = (paletteSelectedIdx + 1) % paletteItems.length;
+      updateModalListSelection(document.getElementById("palette-list"), paletteSelectedIdx);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      paletteSelectedIdx = (paletteSelectedIdx - 1 + paletteItems.length) % paletteItems.length;
+      updateModalListSelection(document.getElementById("palette-list"), paletteSelectedIdx);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      paletteItems[paletteSelectedIdx]?.();
+    }
+  });
 
   // New project modal
   document.getElementById("btn-close-project").onclick = () => closeModal("project-modal");
@@ -2674,7 +3302,7 @@ function bindEvents() {
   document.getElementById("btn-browser-mkdir").onclick = () => {
     openEntryModal({
       title: "New Folder di Sini",
-      desc: "Folder dibuat langsung di penyimpanan HP:",
+      desc: "Folder dibuat langsung di penyimpanan:",
       placeholder: "nama-folder",
       submitLabel: "Buat",
       previewFn: (v) => `Lokasi: ${joinPath(browserCurrentPath, v || "<nama-folder>")}`,
@@ -2701,11 +3329,15 @@ function bindEvents() {
   document.getElementById("btn-cancel-entry").onclick = () => closeModal("entry-modal");
   const submitEntry = async () => {
     if (!entryModalConfig) return;
+    const cfg = entryModalConfig;
     const val = document.getElementById("entry-modal-input").value.trim();
     try {
-      await entryModalConfig.onSubmit(val);
+      entryModalSettled = true;
+      await cfg.onSubmit(val);
+      entryModalConfig = null;
       closeModal("entry-modal");
     } catch (err) {
+      entryModalSettled = false;
       showToast(`Gagal: ${err}`);
     }
   };
@@ -2729,18 +3361,27 @@ function bindEvents() {
   document.getElementById("set-lint").onchange = (e) => { settings.lint = e.target.checked; saveSettings(); reconfigureEditorSettings(); };
   document.getElementById("set-strict-lint").onchange = (e) => { settings.strictLint = e.target.checked; saveSettings(); reconfigureEditorSettings(); };
 
-  // HTML Preview
+  // HTML / Markdown Preview
   document.getElementById("btn-close-preview").onclick = () => closeModal("preview-modal");
   document.getElementById("btn-reload-preview").onclick = () => openHtmlPreview();
+  document.getElementById("btn-preview-url").onclick = () => {
+    if (currentPreviewUrl) {
+      copyText(currentPreviewUrl, `URL Live Server disalin: ${currentPreviewUrl}`);
+    }
+  };
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) refreshStorageStatus();
   });
+  const onResize = () => {
+    syncViewportHeight();
+    syncWorkbenchDrawer();
+  };
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", syncViewportHeight);
     window.visualViewport.addEventListener("scroll", syncViewportHeight);
   }
-  window.addEventListener("resize", syncViewportHeight);
+  window.addEventListener("resize", onResize);
 }
 
 async function init() {
@@ -2753,6 +3394,7 @@ async function init() {
   });
 
   setupAccessoryBar();
+  setupBottomPanelResizer();
   bindEvents();
   await refreshStorageStatus();
   updateTermUI();
@@ -2766,22 +3408,3 @@ async function init() {
 }
 
 init();
-
-// Auto-dock explorer on Linux/Desktop (>= 768px)
-(function initDesktopExplorer() {
-  const syncExplorer = () => {
-    const drawer = document.getElementById("explorer-drawer");
-    const backdrop = document.getElementById("drawer-backdrop");
-    if (!drawer || !backdrop) return;
-    if (window.innerWidth >= 768) {
-      drawer.classList.remove("hidden");
-      backdrop.classList.add("hidden");
-    }
-  };
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", syncExplorer);
-  } else {
-    syncExplorer();
-  }
-  window.addEventListener("resize", syncExplorer);
-})();
