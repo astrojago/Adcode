@@ -2,22 +2,22 @@ const AI_CFG_KEY = "adcode_ai_cfg";
 
 export const AI_PRESETS = {
   gemini: {
-    label: "Gemini (Gratis)",
+    label: "Gemini (Gratis & Cepat)",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "gemini-3.8-flash",
-    hint: "Ambil API key gratis (tanpa kartu kredit) di aistudio.google.com",
+    hint: "Ambil API key gratis (tanpa kartu kredit) di aistudio.google.com — respons cepat & lancar.",
   },
   groq: {
-    label: "Groq (Gratis & Cepat)",
+    label: "Groq (Gratis & Paling Cepat)",
     baseUrl: "https://api.groq.com/openai/v1",
     model: "qwen/qwen3.8-27b",
-    hint: "Ambil API key gratis di console.groq.com (sangat cepat untuk live-typing)",
+    hint: "Ambil API key gratis di console.groq.com — streaming super ngebut untuk live-typing.",
   },
   openrouter: {
     label: "OpenRouter (:free)",
     baseUrl: "https://openrouter.ai/api/v1",
-    model: "openrouter/free",
-    hint: "Ambil API key gratis di openrouter.ai (gunakan model :free atau openrouter/free)",
+    model: "nvidia/nemotron-3.5-lightning:free",
+    hint: "Ambil API key gratis di openrouter.ai. Model lightning jauh lebih cepat dibanding openrouter/free.",
   },
   custom: {
     label: "Custom OpenAI",
@@ -66,7 +66,6 @@ function createFenceStripper(onText) {
   const emitBody = (text) => {
     if (!text) return;
     tailBuf += text;
-    // Hold back potential closing fence at the end (up to 16 chars if backticks/newlines appear)
     const lastNl = tailBuf.lastIndexOf("\n");
     if (lastNl >= 0) {
       const afterNl = tailBuf.slice(lastNl + 1);
@@ -77,7 +76,6 @@ function createFenceStripper(onText) {
         return;
       }
     }
-    // Keep at most 4 trailing backticks/newlines in tailBuf
     const m = tailBuf.match(/(\r?\n?`{1,3}\s*)$/);
     if (m) {
       const safe = tailBuf.slice(0, tailBuf.length - m[1].length);
@@ -98,16 +96,13 @@ function createFenceStripper(onText) {
         if (!trimmedStart) return;
         if (trimmedStart.startsWith("```")) {
           const nlIdx = trimmedStart.indexOf("\n");
-          if (nlIdx === -1) return; // Wait for end of opening fence line
+          if (nlIdx === -1) return;
           const rest = trimmedStart.slice(nlIdx + 1);
           stage = "body";
           leadBuf = "";
           emitBody(rest);
-        } else if (
-          trimmedStart.length < 3 &&
-          "```".startsWith(trimmedStart)
-        ) {
-          return; // Could still become ```
+        } else if (trimmedStart.length < 3 && "```".startsWith(trimmedStart)) {
+          return;
         } else {
           stage = "body";
           const all = leadBuf;
@@ -125,11 +120,81 @@ function createFenceStripper(onText) {
         leadBuf = "";
       }
       if (tailBuf) {
-        // Drop pure closing fence
         const cleaned = tailBuf.replace(/\r?\n?```\s*$/, "");
         if (cleaned) onText(cleaned);
         tailBuf = "";
       }
+    },
+  };
+}
+
+/**
+ * Smooth 60fps typewriter queue so even if an API/WebView delivers a large burst,
+ * the code always visibly types character-by-character into CodeMirror 6.
+ */
+function createTypewriter(onWriteChunk) {
+  let queue = "";
+  let rafId = null;
+  let stopped = false;
+  let doneResolvers = [];
+
+  const notifyIfEmpty = () => {
+    if (!queue && !rafId) {
+      const list = doneResolvers;
+      doneResolvers = [];
+      list.forEach((fn) => fn());
+    }
+  };
+
+  const tick = () => {
+    rafId = null;
+    if (stopped) {
+      queue = "";
+      notifyIfEmpty();
+      return;
+    }
+    if (!queue) {
+      notifyIfEmpty();
+      return;
+    }
+    // Dynamic pacing: visibly smooth (~3 chars/frame normally), speeds up gracefully on huge bursts
+    const len = queue.length;
+    const step =
+      len > 800 ? 24 :
+      len > 300 ? 12 :
+      len > 120 ? 6 :
+      len > 40 ? 4 : 2;
+    const slice = queue.slice(0, step);
+    queue = queue.slice(step);
+    onWriteChunk(slice);
+
+    if (queue.length > 0 && !stopped) {
+      rafId = requestAnimationFrame(tick);
+    } else {
+      notifyIfEmpty();
+    }
+  };
+
+  return {
+    enqueue(text) {
+      if (!text || stopped) return;
+      queue += text;
+      if (!rafId) {
+        rafId = requestAnimationFrame(tick);
+      }
+    },
+    stop() {
+      stopped = true;
+      queue = "";
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      notifyIfEmpty();
+    },
+    waitUntilDone() {
+      if (!queue && !rafId) return Promise.resolve();
+      return new Promise((resolve) => doneResolvers.push(resolve));
     },
   };
 }
@@ -139,6 +204,7 @@ export function initAI(ctx) {
   let aiMode = "insert"; // "insert" | "rewrite" | "chat"
   let aiRunning = false;
   let abortCtrl = null;
+  let activeTypewriter = null;
   let lastSnapshot = null; // { path, doc, from, to }
 
   const barEl = document.getElementById("ai-bar");
@@ -248,7 +314,6 @@ export function initAI(ctx) {
     const selectedText =
       view && sel.from !== sel.to ? view.state.sliceDoc(sel.from, sel.to) : "";
 
-    // Trim very large files to keep prompts fast & within free-tier TPM limits
     const maxContextChars = 14000;
     const trimmedDoc =
       docText.length > maxContextChars
@@ -289,7 +354,6 @@ export function initAI(ctx) {
       ];
     }
 
-    // Default: "insert" (sisipkan di kursor atau ganti teks terseleksi)
     const beforeCursor = docText.slice(Math.max(0, sel.from - 3000), sel.from);
     const afterCursor = docText.slice(sel.to, Math.min(docText.length, sel.to + 1500));
 
@@ -319,23 +383,31 @@ export function initAI(ctx) {
     abortCtrl = new AbortController();
     const headers = {
       "Content-Type": "application/json",
+      Accept: "text/event-stream",
       Authorization: `Bearer ${aiConfig.apiKey}`,
     };
-    if (endpoint.includes("openrouter.ai")) {
+    const isOpenRouter = endpoint.includes("openrouter.ai");
+    if (isOpenRouter) {
       headers["HTTP-Referer"] = "https://github.com/astrojago/Adcode";
       headers["X-Title"] = "AdCode";
+    }
+
+    const bodyObj = {
+      model: aiConfig.model,
+      messages,
+      stream: true,
+      temperature: 0.2,
+    };
+    // Avoid slow hidden chain-of-thought on OpenRouter models that support reasoning toggle
+    if (isOpenRouter) {
+      bodyObj.reasoning = { effort: "low", exclude: true };
     }
 
     const resp = await fetch(endpoint, {
       method: "POST",
       headers,
       signal: abortCtrl.signal,
-      body: JSON.stringify({
-        model: aiConfig.model,
-        messages,
-        stream: true,
-        temperature: 0.2,
-      }),
+      body: JSON.stringify(bodyObj),
     });
 
     if (!resp.ok) {
@@ -351,7 +423,6 @@ export function initAI(ctx) {
       throw new Error(`HTTP ${resp.status}: ${String(parsedMsg).slice(0, 220)}`);
     }
 
-    // Fallback if provider ignores stream:true and returns plain JSON
     const contentType = resp.headers.get("content-type") || "";
     if (contentType.includes("application/json")) {
       const data = await resp.json();
@@ -395,15 +466,13 @@ export function initAI(ctx) {
           const j = JSON.parse(payload);
           const delta = j?.choices?.[0]?.delta;
           if (!delta) continue;
-          if (delta.reasoning_content && !delta.content && onReasoning) {
-            onReasoning(delta.reasoning_content);
+          if ((delta.reasoning_content || delta.reasoning) && !delta.content && onReasoning) {
+            onReasoning(delta.reasoning_content || delta.reasoning);
           }
           if (delta.content) {
             onContent(delta.content);
           }
-        } catch {
-          // Ignore partial or non-JSON keepalive lines
-        }
+        } catch {}
       }
     }
   }
@@ -438,10 +507,14 @@ export function initAI(ctx) {
       ctx.openBottomPanel("log");
       ctx.logPanel(`AI (${aiConfig.model}) > ${prompt}`);
       const outEl = document.getElementById("panel-output");
+      let thinkChars = 0;
       let wroteAny = false;
       try {
         await streamOpenAICompatible(messages, {
-          onReasoning: () => setStatus("AI sedang berpikir...", true),
+          onReasoning: (r) => {
+            thinkChars += r.length;
+            setStatus(`AI sedang berpikir (${thinkChars} kar)...`, true);
+          },
           onContent: (chunk) => {
             if (!wroteAny) {
               wroteAny = true;
@@ -471,7 +544,7 @@ export function initAI(ctx) {
       return;
     }
 
-    // Live-typing directly into CodeMirror 6 ("insert" or "rewrite")
+    // Live-typing directly into CodeMirror 6 with smooth 60fps typewriter queue
     const sel = view.state.selection.main;
     lastSnapshot = {
       path: activePath,
@@ -483,56 +556,79 @@ export function initAI(ctx) {
     let insertPos = aiMode === "rewrite" ? 0 : sel.from;
     let clearedTarget = false;
     let totalChars = 0;
+    let thinkChars = 0;
+    const startedAt = Date.now();
+    const waitTimer = setInterval(() => {
+      if (!clearedTarget && aiRunning) {
+        const secs = Math.floor((Date.now() - startedAt) / 1000);
+        if (thinkChars > 0) {
+          setStatus(`AI sedang berpikir (${secs}d, ${thinkChars} kar)...`, true);
+        } else {
+          setStatus(`Menunggu respons ${aiConfig.model.split("/").pop()} (${secs}d)...`, true);
+        }
+      }
+    }, 500);
 
     ctx.setEditorReadOnly(true);
     syncUiState();
-    setStatus("Menghubungkan ke AI...", true);
+    setStatus(`Menghubungkan ke ${aiConfig.model.split("/").pop()}...`, true);
 
-    const stripper = createFenceStripper((cleanChunk) => {
-      if (!cleanChunk) return;
+    const typewriter = createTypewriter((slice) => {
+      if (!slice) return;
       if (ctx.getActivePath() !== activePath) return;
 
       if (!clearedTarget) {
         clearedTarget = true;
+        clearInterval(waitTimer);
         setStatus("AI sedang mengetik kode...", true);
         if (aiMode === "rewrite") {
           view.dispatch({
-            changes: { from: 0, to: view.state.doc.length, insert: cleanChunk },
-            selection: { anchor: cleanChunk.length },
+            changes: { from: 0, to: view.state.doc.length, insert: slice },
+            selection: { anchor: slice.length },
             scrollIntoView: true,
           });
-          insertPos = cleanChunk.length;
-          totalChars += cleanChunk.length;
+          insertPos = slice.length;
+          totalChars += slice.length;
           return;
         }
         if (sel.from !== sel.to) {
           view.dispatch({
-            changes: { from: sel.from, to: sel.to, insert: cleanChunk },
-            selection: { anchor: sel.from + cleanChunk.length },
+            changes: { from: sel.from, to: sel.to, insert: slice },
+            selection: { anchor: sel.from + slice.length },
             scrollIntoView: true,
           });
-          insertPos = sel.from + cleanChunk.length;
-          totalChars += cleanChunk.length;
+          insertPos = sel.from + slice.length;
+          totalChars += slice.length;
           return;
         }
       }
 
       const safePos = Math.min(insertPos, view.state.doc.length);
       view.dispatch({
-        changes: { from: safePos, insert: cleanChunk },
-        selection: { anchor: safePos + cleanChunk.length },
+        changes: { from: safePos, insert: slice },
+        selection: { anchor: safePos + slice.length },
         scrollIntoView: true,
       });
-      insertPos = safePos + cleanChunk.length;
-      totalChars += cleanChunk.length;
+      insertPos = safePos + slice.length;
+      totalChars += slice.length;
+      setStatus(`AI mengetik... (${totalChars} karakter)`, true);
+    });
+    activeTypewriter = typewriter;
+
+    const stripper = createFenceStripper((cleanChunk) => {
+      typewriter.enqueue(cleanChunk);
     });
 
     try {
       await streamOpenAICompatible(messages, {
-        onReasoning: () => setStatus("AI sedang berpikir...", true),
+        onReasoning: (r) => {
+          thinkChars += r.length;
+        },
         onContent: (chunk) => stripper.push(chunk),
       });
       stripper.flush();
+      await typewriter.waitUntilDone();
+
       if (totalChars > 0) {
         setStatus(`Selesai (${totalChars} karakter) — klik Revert jika batal`);
         if (promptInput) promptInput.value = "";
@@ -543,6 +639,7 @@ export function initAI(ctx) {
       }
     } catch (err) {
       stripper.flush();
+      typewriter.stop();
       if (err?.name === "AbortError") {
         setStatus(`Dihentikan (${totalChars} karakter ditulis)`);
         ctx.showToast("Pengetikan AI dihentikan");
@@ -553,17 +650,18 @@ export function initAI(ctx) {
         ctx.logPanel(`AI Error: ${err.message}`);
       }
     } finally {
+      clearInterval(waitTimer);
       aiRunning = false;
       abortCtrl = null;
+      activeTypewriter = null;
       ctx.setEditorReadOnly(false);
       syncUiState();
     }
   }
 
   function stopAi() {
-    if (abortCtrl) {
-      abortCtrl.abort();
-    }
+    if (abortCtrl) abortCtrl.abort();
+    if (activeTypewriter) activeTypewriter.stop();
   }
 
   function revertLastAiEdit() {
@@ -653,7 +751,6 @@ export function initAI(ctx) {
     });
   });
 
-  // Config Modal events
   cfgPresetBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
       aiConfig.preset = btn.dataset.aiPreset;
