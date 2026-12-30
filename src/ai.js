@@ -1,4 +1,6 @@
 const AI_CFG_KEY = "adcode_ai_cfg";
+const AI_HIST_PREFIX = "adcode_ai_hist_";
+const MAX_HISTORY_ITEMS = 25;
 
 const CONNECT_TIMEOUT_MS = 20_000;
 const IDLE_CHUNK_TIMEOUT_MS = 30_000;
@@ -37,12 +39,13 @@ const defaultAiConfig = {
   baseUrl: AI_PRESETS.gemini.baseUrl,
   apiKey: "",
   model: AI_PRESETS.gemini.model,
+  maxTokens: 0, // 0 = provider default
 };
 
 function loadAiConfig() {
   try {
     const saved = JSON.parse(localStorage.getItem(AI_CFG_KEY) || "{}");
-    return { ...defaultAiConfig, ...saved };
+    return { ...defaultAiConfig, ...saved, maxTokens: Number(saved.maxTokens) || 0 };
   } catch {
     return { ...defaultAiConfig };
   }
@@ -50,6 +53,28 @@ function loadAiConfig() {
 
 function saveAiConfig(cfg) {
   localStorage.setItem(AI_CFG_KEY, JSON.stringify(cfg));
+}
+
+function historyStorageKey(workspaceRoot) {
+  return AI_HIST_PREFIX + String(workspaceRoot || "global");
+}
+
+function loadWorkspaceHistory(workspaceRoot) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(historyStorageKey(workspaceRoot)) || "[]");
+    return Array.isArray(raw) ? raw.slice(0, MAX_HISTORY_ITEMS) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveWorkspaceHistory(workspaceRoot, list) {
+  try {
+    localStorage.setItem(
+      historyStorageKey(workspaceRoot),
+      JSON.stringify(list.slice(0, MAX_HISTORY_ITEMS))
+    );
+  } catch {}
 }
 
 export function normalizeCompletionsUrl(baseUrl) {
@@ -60,12 +85,15 @@ export function normalizeCompletionsUrl(baseUrl) {
 }
 
 /**
- * Redacts API keys or Bearer tokens before writing anything to logs or UI status.
+ * Redacts API keys or Bearer tokens before writing anything to logs, history, or UI status.
  */
 export function sanitizeLogText(text) {
   return String(text || "")
     .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [REDACTED]")
-    .replace(/\b(sk-[A-Za-z0-9_\-]{8,}|gsk_[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{12,}|ghp_[A-Za-z0-9]{10,})\b/g, "[REDACTED]");
+    .replace(
+      /\b(sk-[A-Za-z0-9_\-]{8,}|gsk_[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{12,}|ghp_[A-Za-z0-9]{10,})\b/g,
+      "[REDACTED]"
+    );
 }
 
 /**
@@ -76,7 +104,7 @@ export function parseSseBuffer(buffer, flushAll = false) {
   const events = [];
   let done = false;
   const parts = buffer.split(/\r?\n/);
-  const rest = flushAll ? "" : (parts.pop() || "");
+  const rest = flushAll ? "" : parts.pop() || "";
 
   for (const rawLine of parts) {
     const trimmed = rawLine.trim();
@@ -93,7 +121,10 @@ export function parseSseBuffer(buffer, flushAll = false) {
       const delta = choice?.delta;
       if (delta) {
         if (delta.reasoning_content || delta.reasoning) {
-          events.push({ type: "reasoning", text: String(delta.reasoning_content || delta.reasoning) });
+          events.push({
+            type: "reasoning",
+            text: String(delta.reasoning_content || delta.reasoning),
+          });
         }
         if (delta.content) {
           events.push({ type: "content", text: String(delta.content) });
@@ -124,7 +155,6 @@ export function createFenceStripper(onText) {
     if (!text) return;
     tailBuf += text;
 
-    // Only hold back a potential closing fence if we saw an opening fence
     if (!hadOpeningFence) {
       onText(tailBuf);
       tailBuf = "";
@@ -134,16 +164,14 @@ export function createFenceStripper(onText) {
     const lastNl = tailBuf.lastIndexOf("\n");
     if (lastNl >= 0) {
       const afterNl = tailBuf.slice(lastNl + 1);
-      // Hold back ONLY if after the last newline there are exclusively backticks/spaces (possible closing ```)
       if (/^[ \t`]*$/.test(afterNl) && afterNl.length <= 12) {
         const safe = tailBuf.slice(0, lastNl);
         if (safe) onText(safe);
-        tailBuf = tailBuf.slice(lastNl); // keep leading "\n" in case closing fence needs it stripped
+        tailBuf = tailBuf.slice(lastNl);
         return;
       }
     }
 
-    // If tailBuf is just a leading newline + backticks, keep holding until we know
     if (/^\r?\n?[ \t`]{0,12}$/.test(tailBuf)) {
       return;
     }
@@ -162,14 +190,14 @@ export function createFenceStripper(onText) {
 
         if (trimmedStart.startsWith("```")) {
           const nlIdx = trimmedStart.indexOf("\n");
-          if (nlIdx === -1) return; // Wait for end of opening fence line
+          if (nlIdx === -1) return;
           hadOpeningFence = true;
           const rest = trimmedStart.slice(nlIdx + 1);
           stage = "body";
           leadBuf = "";
           emitBody(rest);
         } else if (trimmedStart.length < 3 && "```".startsWith(trimmedStart)) {
-          return; // Could still become ```
+          return;
         } else {
           stage = "body";
           const all = leadBuf;
@@ -199,9 +227,13 @@ export function createFenceStripper(onText) {
 
 /**
  * True-streaming per-frame batcher (P1): flushes ALL real chunks received since the
- * previous frame in one CodeMirror transaction (max 60fps, zero artificial delay).
+ * previous frame in one UI update (max 60fps, zero artificial delay).
  */
-export function createFrameBatcher(onFlush, scheduleFn = (cb) => requestAnimationFrame(cb), cancelFn = (id) => cancelAnimationFrame(id)) {
+export function createFrameBatcher(
+  onFlush,
+  scheduleFn = (cb) => requestAnimationFrame(cb),
+  cancelFn = (id) => cancelAnimationFrame(id)
+) {
   let pending = "";
   let frameId = null;
   let stopped = false;
@@ -243,12 +275,155 @@ export function createFrameBatcher(onFlush, scheduleFn = (cb) => requestAnimatio
   };
 }
 
+/**
+ * Lightweight line diff (P2) with O(N) prefix/suffix trimming and bounded LCS
+ * so mobile devices stay responsive even on large files.
+ */
+export function computeLineDiff(oldText, newText, contextLines = 2) {
+  const a = String(oldText || "").replace(/\r\n/g, "\n").split("\n");
+  const b = String(newText || "").replace(/\r\n/g, "\n").split("\n");
+
+  if (oldText === newText) {
+    return { rows: [], added: 0, removed: 0, changed: false };
+  }
+
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+
+  let endA = a.length - 1;
+  let endB = b.length - 1;
+  while (endA >= start && endB >= start && a[endA] === b[endB]) {
+    endA--;
+    endB--;
+  }
+
+  const midA = a.slice(start, endA + 1);
+  const midB = b.slice(start, endB + 1);
+  const ops = [];
+
+  for (let i = 0; i < start; i++) {
+    ops.push({ type: "ctx", line: a[i], oldNo: i + 1, newNo: i + 1 });
+  }
+
+  if (midA.length * midB.length <= 250_000) {
+    const m = midA.length;
+    const n = midB.length;
+    const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        dp[i][j] =
+          midA[i] === midB[j]
+            ? dp[i + 1][j + 1] + 1
+            : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midA[i] === midB[j]) {
+        ops.push({
+          type: "ctx",
+          line: midA[i],
+          oldNo: start + i + 1,
+          newNo: start + j + 1,
+        });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ type: "del", line: midA[i], oldNo: start + i + 1, newNo: null });
+        i++;
+      } else {
+        ops.push({ type: "add", line: midB[j], oldNo: null, newNo: start + j + 1 });
+        j++;
+      }
+    }
+    while (i < m) {
+      ops.push({ type: "del", line: midA[i], oldNo: start + i + 1, newNo: null });
+      i++;
+    }
+    while (j < n) {
+      ops.push({ type: "add", line: midB[j], oldNo: null, newNo: start + j + 1 });
+      j++;
+    }
+  } else {
+    for (let i = 0; i < midA.length; i++) {
+      ops.push({ type: "del", line: midA[i], oldNo: start + i + 1, newNo: null });
+    }
+    for (let j = 0; j < midB.length; j++) {
+      ops.push({ type: "add", line: midB[j], oldNo: null, newNo: start + j + 1 });
+    }
+  }
+
+  for (let i = endA + 1, j = endB + 1; i < a.length; i++, j++) {
+    ops.push({ type: "ctx", line: a[i], oldNo: i + 1, newNo: j + 1 });
+  }
+
+  let added = 0;
+  let removed = 0;
+  const keep = new Uint8Array(ops.length);
+  for (let idx = 0; idx < ops.length; idx++) {
+    if (ops[idx].type !== "ctx") {
+      if (ops[idx].type === "add") added++;
+      else removed++;
+      const lo = Math.max(0, idx - contextLines);
+      const hi = Math.min(ops.length - 1, idx + contextLines);
+      for (let k = lo; k <= hi; k++) keep[k] = 1;
+    }
+  }
+
+  const rows = [];
+  let skipping = false;
+  for (let idx = 0; idx < ops.length; idx++) {
+    if (keep[idx]) {
+      if (skipping && rows.length > 0) {
+        rows.push({ type: "sep", line: "···" });
+      }
+      skipping = false;
+      rows.push(ops[idx]);
+    } else {
+      skipping = true;
+    }
+  }
+
+  return { rows, added, removed, changed: added > 0 || removed > 0 };
+}
+
+/**
+ * Validates a pending AI edit before applying it to CodeMirror 6 (P2).
+ */
+export function validatePendingEdit(pendingEdit, activePath, currentDoc) {
+  if (!pendingEdit) {
+    return { ok: false, reason: "Tidak ada perubahan AI untuk diterapkan." };
+  }
+  if (!pendingEdit.generatedCode || !pendingEdit.generatedCode.trim()) {
+    return { ok: false, reason: "Respons AI kosong — file tidak diubah." };
+  }
+  if (!activePath || activePath !== pendingEdit.path) {
+    return {
+      ok: false,
+      reason: `Buka kembali file target (${pendingEdit.relPath}) sebelum Apply.`,
+    };
+  }
+  if (currentDoc !== pendingEdit.baseDoc) {
+    return {
+      ok: false,
+      reason:
+        "File telah diubah manual sejak AI berjalan. Discard dan ulangi agar perubahanmu aman.",
+    };
+  }
+  if (pendingEdit.proposedDoc === pendingEdit.baseDoc) {
+    return { ok: false, reason: "Tidak ada perbedaan kode untuk diterapkan." };
+  }
+  return { ok: true, reason: "" };
+}
+
 export function initAI(ctx) {
   let aiConfig = loadAiConfig();
   let aiMode = "insert"; // "insert" | "rewrite" | "chat"
   let reqSeq = 0;
-  let activeRequest = null; // { id, abortCtrl, batcher, waitTimer, cancelledBy }
+  let activeRequest = null; // { id, abortCtrl, batcher, waitTimer, cancelledBy, totalChars }
   let testAbortCtrl = null;
+  let pendingEdit = null; // { path, relPath, mode, baseDoc, proposedDoc, generatedCode, from, to }
   let lastSnapshot = null; // { path, doc, from, to }
 
   const barEl = document.getElementById("ai-bar");
@@ -256,13 +431,26 @@ export function initAI(ctx) {
   const sendBtn = document.getElementById("btn-ai-send");
   const stopBtn = document.getElementById("btn-ai-stop");
   const revertBtn = document.getElementById("btn-ai-revert");
+  const histBtn = document.getElementById("btn-ai-history");
   const statusEl = document.getElementById("ai-status-text");
   const modelPill = document.getElementById("ai-model-pill");
+
+  const reviewBox = document.getElementById("ai-review-box");
+  const reviewTargetEl = document.getElementById("ai-review-target");
+  const reviewStatsEl = document.getElementById("ai-diff-stats");
+  const diffBodyEl = document.getElementById("ai-diff-body");
+  const applyBtn = document.getElementById("btn-ai-apply");
+  const discardBtn = document.getElementById("btn-ai-discard");
+
+  const historyBox = document.getElementById("ai-history-box");
+  const historyListEl = document.getElementById("ai-history-list");
+  const clearHistoryBtn = document.getElementById("btn-ai-clear-history");
 
   const cfgPresetBtns = document.querySelectorAll("[data-ai-preset]");
   const cfgBaseUrl = document.getElementById("ai-cfg-baseurl");
   const cfgApiKey = document.getElementById("ai-cfg-apikey");
   const cfgModel = document.getElementById("ai-cfg-model");
+  const cfgMaxTokens = document.getElementById("ai-cfg-max-tokens");
   const cfgHint = document.getElementById("ai-cfg-hint");
   const cfgStatus = document.getElementById("ai-cfg-status");
   const cfgTestBtn = document.getElementById("btn-test-ai-cfg");
@@ -281,6 +469,116 @@ export function initAI(ctx) {
     statusEl.classList.toggle("busy", isBusy);
   }
 
+  function recordHistory({ mode, model, prompt, file, summary }) {
+    const ws = ctx.getWorkspaceRoot();
+    if (!ws) return;
+    const list = loadWorkspaceHistory(ws);
+    list.unshift({
+      ts: Date.now(),
+      mode,
+      model: String(model || "").split("/").pop(),
+      prompt: sanitizeLogText(prompt).slice(0, 200),
+      file: file || "-",
+      summary: sanitizeLogText(summary).slice(0, 80),
+    });
+    saveWorkspaceHistory(ws, list);
+    if (historyBox && !historyBox.classList.contains("hidden")) {
+      renderHistoryList();
+    }
+  }
+
+  function renderHistoryList() {
+    if (!historyListEl) return;
+    const ws = ctx.getWorkspaceRoot();
+    const list = loadWorkspaceHistory(ws);
+    historyListEl.innerHTML = "";
+    if (!list.length) {
+      historyListEl.innerHTML =
+        '<div class="ai-hist-empty">Belum ada riwayat AI di workspace ini.</div>';
+      return;
+    }
+    for (const item of list) {
+      const row = document.createElement("button");
+      row.className = "ai-hist-item";
+      const d = new Date(item.ts);
+      const timeStr = `${String(d.getHours()).padStart(2, "0")}:${String(
+        d.getMinutes()
+      ).padStart(2, "0")}`;
+      const modeLabel =
+        item.mode === "chat" ? "Ask" : item.mode === "rewrite" ? "Tulis Ulang" : "Sisipkan";
+      row.innerHTML = `
+        <div class="ai-hist-top">
+          <span class="ai-hist-mode">${modeLabel}</span>
+          <span class="ai-hist-meta">${item.file} · ${item.model} · ${timeStr}</span>
+        </div>
+        <div class="ai-hist-prompt"></div>
+        <div class="ai-hist-summary"></div>
+      `;
+      row.querySelector(".ai-hist-prompt").textContent = item.prompt;
+      row.querySelector(".ai-hist-summary").textContent = item.summary;
+      row.addEventListener("click", () => {
+        if (promptInput) {
+          promptInput.value = item.prompt;
+          promptInput.focus();
+        }
+        aiMode = item.mode === "chat" || item.mode === "rewrite" ? item.mode : "insert";
+        if (historyBox) historyBox.classList.add("hidden");
+        syncUiState();
+      });
+      historyListEl.appendChild(row);
+    }
+  }
+
+  function clearReviewBox() {
+    pendingEdit = null;
+    if (reviewBox) reviewBox.classList.add("hidden");
+    if (diffBodyEl) diffBodyEl.innerHTML = "";
+    if (reviewStatsEl) reviewStatsEl.textContent = "";
+    if (applyBtn) applyBtn.disabled = true;
+  }
+
+  function renderDiffPreview(oldDoc, newDoc, relPath) {
+    if (!reviewBox || !diffBodyEl) return;
+    const diff = computeLineDiff(oldDoc, newDoc, 2);
+    reviewBox.classList.remove("hidden");
+    if (reviewTargetEl) reviewTargetEl.textContent = relPath;
+
+    if (!diff.changed) {
+      if (reviewStatsEl) reviewStatsEl.textContent = "Tidak berubah";
+      diffBodyEl.innerHTML =
+        '<div class="diff-line ctx">Tidak ada perubahan kode dibanding file saat ini.</div>';
+      if (applyBtn) applyBtn.disabled = true;
+      return diff;
+    }
+
+    if (reviewStatsEl) {
+      reviewStatsEl.innerHTML = `<span class="stat-add">+${diff.added}</span> <span class="stat-del">-${diff.removed}</span>`;
+    }
+
+    const frag = document.createDocumentFragment();
+    const maxRenderRows = 250;
+    const rowsToShow = diff.rows.slice(0, maxRenderRows);
+    for (const r of rowsToShow) {
+      const div = document.createElement("div");
+      div.className = `diff-line ${r.type}`;
+      const prefix =
+        r.type === "add" ? "+" : r.type === "del" ? "-" : r.type === "sep" ? "" : " ";
+      div.textContent = r.type === "sep" ? "···" : `${prefix} ${r.line}`;
+      frag.appendChild(div);
+    }
+    if (diff.rows.length > maxRenderRows) {
+      const more = document.createElement("div");
+      more.className = "diff-line sep";
+      more.textContent = `··· +${diff.rows.length - maxRenderRows} baris lainnya ···`;
+      frag.appendChild(more);
+    }
+
+    diffBodyEl.innerHTML = "";
+    diffBodyEl.appendChild(frag);
+    if (applyBtn) applyBtn.disabled = false;
+    return diff;
+  }
+
   function syncUiState() {
     const running = isRunning();
     if (modelPill) {
@@ -291,11 +589,16 @@ export function initAI(ctx) {
     }
     if (sendBtn) sendBtn.classList.toggle("hidden", running);
     if (stopBtn) stopBtn.classList.toggle("hidden", !running);
-    // Keep promptInput enabled so user can immediately type a new prompt (which cancels the old one)
+
     const activePath = ctx.getActivePath();
     const canRevert =
       !running && lastSnapshot && activePath && lastSnapshot.path === activePath;
     if (revertBtn) revertBtn.classList.toggle("hidden", !canRevert);
+
+    if (applyBtn && pendingEdit && !running) {
+      applyBtn.disabled =
+        activePath !== pendingEdit.path || !pendingEdit.generatedCode.trim();
+    }
 
     document.querySelectorAll("[data-ai-mode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.aiMode === aiMode);
@@ -303,7 +606,6 @@ export function initAI(ctx) {
   }
 
   function emitEvent(ev) {
-    // Strictly ignore stale events from superseded or finished requests (P0)
     if (!activeRequest || ev.requestId !== activeRequest.id) return;
     switch (ev.type) {
       case "ai_started":
@@ -337,7 +639,7 @@ export function initAI(ctx) {
       emitEvent({
         requestId: req.id,
         type: "ai_cancelled",
-        status: `Dihentikan (${req.totalChars || 0} karakter ditulis)`,
+        status: `Dihentikan (${req.totalChars || 0} karakter diterima, file tidak diubah)`,
       });
       logDiag(req.id, `cancelled by user after ${req.totalChars || 0} chars`);
       ctx.showToast("Permintaan AI dibatalkan");
@@ -345,7 +647,6 @@ export function initAI(ctx) {
       logDiag(req.id, "cancelled because a new request started");
     }
     activeRequest = null;
-    ctx.setEditorReadOnly(false);
     syncUiState();
   }
 
@@ -365,11 +666,13 @@ export function initAI(ctx) {
     cfgBaseUrl.value = aiConfig.baseUrl || "";
     cfgApiKey.value = aiConfig.apiKey || "";
     cfgModel.value = aiConfig.model || "";
+    if (cfgMaxTokens) cfgMaxTokens.value = String(aiConfig.maxTokens || 0);
     const presetKey = AI_PRESETS[aiConfig.preset] ? aiConfig.preset : "custom";
     cfgPresetBtns.forEach((b) =>
       b.classList.toggle("active", b.dataset.aiPreset === presetKey)
     );
-    if (cfgHint) cfgHint.textContent = (AI_PRESETS[presetKey] || AI_PRESETS.custom).hint;
+    if (cfgHint)
+      cfgHint.textContent = (AI_PRESETS[presetKey] || AI_PRESETS.custom).hint;
     if (cfgStatus) {
       cfgStatus.textContent = aiConfig.apiKey
         ? "API Key tersimpan lokal di perangkat."
@@ -445,7 +748,7 @@ export function initAI(ctx) {
         {
           role: "system",
           content:
-            "Kamu adalah mesin penulis kode langsung di editor AdCode. Patuhi instruksi pengguna secara tepat. Keluarkan HANYA isi file kode final yang lengkap dan valid, tanpa penjelasan, tanpa salam, dan tanpa pembungkus markdown ```.",
+            "Kamu adalah mesin editor kode di AdCode (Mode Tulis Ulang). Patuhi instruksi pengguna secara tepat dan pertahankan bagian kode lain yang tidak diminta diubah. Keluarkan HANYA isi file kode final yang lengkap dan valid, tanpa penjelasan, tanpa salam, dan tanpa pembungkus markdown ```.",
         },
         {
           role: "user",
@@ -461,7 +764,7 @@ export function initAI(ctx) {
       {
         role: "system",
         content:
-          "Kamu adalah mesin penulis kode langsung di editor AdCode. Patuhi instruksi pengguna secara tepat. Keluarkan HANYA potongan kode murni untuk disisipkan di posisi kursor (atau menggantikan teks yang diseleksi). Jangan tulis ulang bagian kode di luar target, jangan tambah penjelasan, dan jangan pakai pembungkus markdown ```.",
+          "Kamu adalah mesin editor kode di AdCode (Mode Sisipkan/Ganti). Patuhi instruksi pengguna secara tepat. Keluarkan HANYA potongan kode murni untuk disisipkan di posisi kursor (atau menggantikan teks yang diseleksi). Jangan tulis ulang bagian kode di luar target, jangan tambah penjelasan, dan jangan pakai pembungkus markdown ```.",
       },
       {
         role: "user",
@@ -497,6 +800,9 @@ export function initAI(ctx) {
       stream: true,
       temperature: 0.2,
     };
+    if (Number(cfg.maxTokens) > 0) {
+      bodyObj.max_tokens = Number(cfg.maxTokens);
+    }
 
     let timeoutReason = "";
     const connectTimer = setTimeout(() => {
@@ -538,7 +844,9 @@ export function initAI(ctx) {
           const j = JSON.parse(errText);
           parsedMsg = j?.error?.message || j?.message || errText;
         } catch {}
-        throw new Error(`HTTP ${resp.status}: ${sanitizeLogText(parsedMsg).slice(0, 220)}`);
+        throw new Error(
+          `HTTP ${resp.status}: ${sanitizeLogText(parsedMsg).slice(0, 220)}`
+        );
       }
 
       const contentType = (resp.headers.get("content-type") || "").toLowerCase();
@@ -590,7 +898,6 @@ export function initAI(ctx) {
         if (parsed.done) break;
       }
 
-      // Flush any trailing bytes / final SSE line without trailing newline
       sseBuf += decoder.decode();
       if (sseBuf.trim()) {
         const parsed = parseSseBuffer(sseBuf, true);
@@ -637,11 +944,12 @@ export function initAI(ctx) {
     const view = ctx.getEditorView();
     const activePath = ctx.getActivePath();
     if (aiMode !== "chat" && (!view || !activePath)) {
-      ctx.showToast("Buka file dulu agar AI bisa menulis kode");
+      ctx.showToast("Buka file dulu agar AI bisa mengusulkan perubahan");
       return;
     }
 
-    // If a previous request is still running, cleanly cancel it first (P0)
+    if (historyBox) historyBox.classList.add("hidden");
+
     if (activeRequest) {
       cancelActiveRequest("replaced");
     }
@@ -650,6 +958,7 @@ export function initAI(ctx) {
     const abortCtrl = new AbortController();
     const startedAt = Date.now();
     const modelShort = aiConfig.model.split("/").pop();
+    const relPath = activePath ? ctx.relToRoot(activePath) : "-";
     const reqState = {
       id: reqId,
       abortCtrl,
@@ -696,8 +1005,9 @@ export function initAI(ctx) {
       }
     }, 500);
 
-    // === MODE ASK / CHAT (read-only, never modifies file) ===
+    // === MODE ASK (read-only, never modifies file) ===
     if (aiMode === "chat") {
+      clearReviewBox();
       syncUiState();
       ctx.openBottomPanel("log");
       ctx.logPanel(`AI Ask (${modelShort}) > ${prompt}`);
@@ -744,7 +1054,19 @@ export function initAI(ctx) {
 
         const totalMs = Date.now() - startedAt;
         const ttftMs = reqState.firstTokenAt ? reqState.firstTokenAt - startedAt : totalMs;
-        logDiag(reqId, `done stream=${meta.streamMode} ttft=${ttftMs}ms total=${totalMs}ms chunks=${meta.chunkCount} chars=${reqState.totalChars}`);
+        logDiag(
+          reqId,
+          `done stream=${meta.streamMode} ttft=${ttftMs}ms total=${totalMs}ms chunks=${meta.chunkCount} chars=${reqState.totalChars}`
+        );
+
+        const summary = `${reqState.totalChars} kar (${(totalMs / 1000).toFixed(1)}d)`;
+        recordHistory({
+          mode: "chat",
+          model: aiConfig.model,
+          prompt,
+          file: relPath,
+          summary,
+        });
 
         emitEvent({
           requestId: reqId,
@@ -776,69 +1098,50 @@ export function initAI(ctx) {
       return;
     }
 
-    // === MODE INSERT / REWRITE (True SSE Streaming -> Frame Batcher -> CodeMirror 6) ===
+    // === MODE EDIT (insert / rewrite) — Editor stays usable while AI streams to Preview ===
     const sel = view.state.selection.main;
-    const prevSnapshot = {
-      path: activePath,
-      doc: view.state.doc.toString(),
-      from: sel.from,
-      to: sel.to,
-    };
-    lastSnapshot = prevSnapshot;
+    const baseDoc = view.state.doc.toString();
+    const editMode = aiMode;
+    let generatedCode = "";
 
-    let insertPos = aiMode === "rewrite" ? 0 : sel.from;
-    let clearedTarget = false;
+    pendingEdit = null;
+    if (reviewBox) reviewBox.classList.remove("hidden");
+    if (reviewTargetEl) reviewTargetEl.textContent = relPath;
+    if (reviewStatsEl) reviewStatsEl.textContent = "Menunggu stream...";
+    if (applyBtn) applyBtn.disabled = true;
 
-    ctx.setEditorReadOnly(true);
+    let livePre = null;
+    if (diffBodyEl) {
+      diffBodyEl.innerHTML = "";
+      livePre = document.createElement("pre");
+      livePre.className = "ai-live-pre";
+      diffBodyEl.appendChild(livePre);
+    }
+
     syncUiState();
 
-    const editorBatcher = createFrameBatcher((batch) => {
+    const previewBatcher = createFrameBatcher((batch) => {
       if (!batch || !activeRequest || activeRequest.id !== reqId) return;
-      if (ctx.getActivePath() !== activePath) return;
-
-      if (!clearedTarget) {
-        clearedTarget = true;
-        if (aiMode === "rewrite") {
-          view.dispatch({
-            changes: { from: 0, to: view.state.doc.length, insert: batch },
-            selection: { anchor: batch.length },
-            scrollIntoView: true,
-          });
-          insertPos = batch.length;
-          reqState.totalChars += batch.length;
-          return;
-        }
-        if (sel.from !== sel.to) {
-          view.dispatch({
-            changes: { from: sel.from, to: sel.to, insert: batch },
-            selection: { anchor: sel.from + batch.length },
-            scrollIntoView: true,
-          });
-          insertPos = sel.from + batch.length;
-          reqState.totalChars += batch.length;
-          return;
-        }
+      generatedCode += batch;
+      reqState.totalChars = generatedCode.length;
+      if (livePre) {
+        livePre.textContent += batch;
+        diffBodyEl.scrollTop = diffBodyEl.scrollHeight;
       }
-
-      const safePos = Math.min(insertPos, view.state.doc.length);
-      view.dispatch({
-        changes: { from: safePos, insert: batch },
-        selection: { anchor: safePos + batch.length },
-        scrollIntoView: true,
-      });
-      insertPos = safePos + batch.length;
-      reqState.totalChars += batch.length;
+      if (reviewStatsEl) {
+        reviewStatsEl.textContent = `Streaming (${reqState.totalChars} kar)`;
+      }
       emitEvent({
         requestId: reqId,
         type: "ai_status",
-        status: `AI sedang menulis... (${reqState.totalChars} karakter)`,
+        status: `AI sedang menulis preview... (${reqState.totalChars} karakter)`,
       });
     });
-    reqState.batcher = editorBatcher;
+    reqState.batcher = previewBatcher;
 
     const stripper = createFenceStripper((cleanChunk) => {
       if (!activeRequest || activeRequest.id !== reqId) return;
-      editorBatcher.push(cleanChunk);
+      previewBatcher.push(cleanChunk);
     });
 
     try {
@@ -860,8 +1163,8 @@ export function initAI(ctx) {
               type: "ai_status",
               status:
                 reqState.streamMode === "non-streaming-json"
-                  ? "Respons non-streaming diterima, menerapkan..."
-                  : "AI sedang menulis kode...",
+                  ? "Respons non-streaming diterima, menyiapkan diff..."
+                  : "AI sedang menulis preview kode...",
             });
           }
           stripper.push(chunk);
@@ -870,41 +1173,78 @@ export function initAI(ctx) {
 
       if (!activeRequest || activeRequest.id !== reqId) return;
       stripper.flush();
-      editorBatcher.flushSync();
+      previewBatcher.flushSync();
 
       const totalMs = Date.now() - startedAt;
       const ttftMs = reqState.firstTokenAt ? reqState.firstTokenAt - startedAt : totalMs;
-      logDiag(reqId, `done stream=${meta.streamMode} ttft=${ttftMs}ms total=${totalMs}ms chunks=${meta.chunkCount} chars=${reqState.totalChars}`);
+      logDiag(
+        reqId,
+        `done stream=${meta.streamMode} ttft=${ttftMs}ms total=${totalMs}ms chunks=${meta.chunkCount} chars=${generatedCode.length}`
+      );
 
-      if (reqState.totalChars > 0) {
-        const modeNote =
-          meta.streamMode === "non-streaming-json" ? "non-streaming, " : "";
-        emitEvent({
-          requestId: reqId,
-          type: "ai_completed",
-          status: `Selesai (${modeNote}${reqState.totalChars} kar, ${(totalMs / 1000).toFixed(1)}d) — klik Revert jika batal`,
-        });
-        if (promptInput) promptInput.value = "";
-        ctx.showToast("AI selesai menulis kode");
-      } else {
-        lastSnapshot = null;
+      if (!generatedCode.trim()) {
+        clearReviewBox();
         emitEvent({
           requestId: reqId,
           type: "ai_completed",
           status: "AI tidak mengembalikan kode (file tidak diubah)",
         });
+        return;
+      }
+
+      const proposedDoc =
+        editMode === "rewrite"
+          ? generatedCode
+          : baseDoc.slice(0, sel.from) + generatedCode + baseDoc.slice(sel.to);
+
+      pendingEdit = {
+        path: activePath,
+        relPath,
+        mode: editMode,
+        baseDoc,
+        proposedDoc,
+        generatedCode,
+        from: sel.from,
+        to: sel.to,
+      };
+
+      const diff = renderDiffPreview(baseDoc, proposedDoc, relPath);
+      const modeNote =
+        meta.streamMode === "non-streaming-json" ? "non-streaming, " : "";
+
+      recordHistory({
+        mode: editMode,
+        model: aiConfig.model,
+        prompt,
+        file: relPath,
+        summary: diff && diff.changed ? `+${diff.added} / -${diff.removed}` : "Tidak berubah",
+      });
+
+      if (diff && diff.changed) {
+        emitEvent({
+          requestId: reqId,
+          type: "ai_completed",
+          status: `Preview siap (${modeNote}+${diff.added} / -${diff.removed}, ${(totalMs / 1000).toFixed(1)}d) — pilih Apply atau Discard`,
+        });
+        if (promptInput) promptInput.value = "";
+      } else {
+        emitEvent({
+          requestId: reqId,
+          type: "ai_completed",
+          status: "Tidak ada perbedaan kode dengan file saat ini",
+        });
       }
     } catch (err) {
       if (!activeRequest || activeRequest.id !== reqId) return;
-      editorBatcher.stop();
+      previewBatcher.stop();
       if (err?.name === "AbortError" || reqState.cancelledBy) {
         emitEvent({
           requestId: reqId,
           type: "ai_cancelled",
-          status: `Dihentikan (${reqState.totalChars} karakter ditulis)`,
+          status: `Dihentikan (${reqState.totalChars} karakter diterima, file tidak diubah)`,
         });
       } else {
-        if (reqState.totalChars === 0) lastSnapshot = null;
+        clearReviewBox();
         const msg = sanitizeLogText(err?.message || String(err));
         emitEvent({ requestId: reqId, type: "ai_error", message: msg });
         ctx.showToast(`AI Error: ${msg}`);
@@ -914,10 +1254,72 @@ export function initAI(ctx) {
       clearInterval(reqState.waitTimer);
       if (activeRequest && activeRequest.id === reqId) {
         activeRequest = null;
-        ctx.setEditorReadOnly(false);
         syncUiState();
       }
     }
+  }
+
+  function applyPendingEdit() {
+    const view = ctx.getEditorView();
+    const activePath = ctx.getActivePath();
+    const currentDoc = view ? view.state.doc.toString() : "";
+    const check = validatePendingEdit(pendingEdit, activePath, currentDoc);
+    if (!check.ok) {
+      ctx.showToast(check.reason);
+      setStatus(check.reason, false);
+      return;
+    }
+
+    const edit = pendingEdit;
+    const backup = {
+      path: activePath,
+      doc: currentDoc,
+      from: edit.from,
+      to: edit.to,
+    };
+
+    try {
+      if (edit.mode === "rewrite") {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: edit.generatedCode },
+          selection: { anchor: Math.min(edit.from, edit.generatedCode.length) },
+          scrollIntoView: true,
+        });
+      } else {
+        view.dispatch({
+          changes: { from: edit.from, to: edit.to, insert: edit.generatedCode },
+          selection: { anchor: edit.from + edit.generatedCode.length },
+          scrollIntoView: true,
+        });
+      }
+      lastSnapshot = backup;
+      clearReviewBox();
+      setStatus(
+        "Perubahan diterapkan — tekan Save untuk menyimpan atau Revert untuk batal",
+        false
+      );
+      ctx.showToast("Perubahan AI diterapkan (belum di-Save)");
+      syncUiState();
+    } catch (err) {
+      try {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: backup.doc },
+        });
+      } catch {}
+      const msg = sanitizeLogText(err?.message || String(err));
+      setStatus(`Gagal menerapkan perubahan (file dipulihkan): ${msg}`, false);
+      ctx.showToast("Gagal menerapkan perubahan, file dipulihkan");
+    }
+  }
+
+  function discardPendingEdit() {
+    if (isRunning()) {
+      cancelActiveRequest("user");
+    }
+    clearReviewBox();
+    setStatus("Preview perubahan dibuang (file tidak diubah)", false);
+    ctx.showToast("Perubahan AI dibuang");
+    syncUiState();
   }
 
   function stopAi() {
@@ -948,9 +1350,11 @@ export function initAI(ctx) {
       baseUrl: cfgBaseUrl.value.trim(),
       apiKey: cfgApiKey.value.trim(),
       model: cfgModel.value.trim(),
+      maxTokens: cfgMaxTokens ? Number(cfgMaxTokens.value) || 0 : 0,
     };
     if (!tempCfg.baseUrl || !tempCfg.apiKey || !tempCfg.model) {
-      if (cfgStatus) cfgStatus.textContent = "Lengkapi Base URL, API Key, dan Model dulu.";
+      if (cfgStatus)
+        cfgStatus.textContent = "Lengkapi Base URL, API Key, dan Model dulu.";
       return;
     }
     if (testAbortCtrl) {
@@ -983,7 +1387,8 @@ export function initAI(ctx) {
       }
       ctx.showToast("Koneksi AI berhasil!");
     } catch (err) {
-      if (cfgStatus) cfgStatus.textContent = `Gagal: ${sanitizeLogText(err?.message || String(err))}`;
+      if (cfgStatus)
+        cfgStatus.textContent = `Gagal: ${sanitizeLogText(err?.message || String(err))}`;
     } finally {
       testAbortCtrl = null;
       if (cfgTestBtn) cfgTestBtn.disabled = false;
@@ -998,6 +1403,30 @@ export function initAI(ctx) {
   sendBtn?.addEventListener("click", () => runAiPrompt());
   stopBtn?.addEventListener("click", () => stopAi());
   revertBtn?.addEventListener("click", () => revertLastAiEdit());
+  applyBtn?.addEventListener("click", () => applyPendingEdit());
+  discardBtn?.addEventListener("click", () => discardPendingEdit());
+
+  histBtn?.addEventListener("click", () => {
+    if (!historyBox) return;
+    const willShow = historyBox.classList.contains("hidden");
+    historyBox.classList.toggle("hidden", !willShow);
+    if (willShow) renderHistoryList();
+  });
+  clearHistoryBtn?.addEventListener("click", () => {
+    const ws = ctx.getWorkspaceRoot();
+    if (!ws) return;
+    saveWorkspaceHistory(ws, []);
+    renderHistoryList();
+    ctx.showToast("Riwayat AI dibersihkan");
+  });
+
+  promptInput?.addEventListener("focus", () => {
+    setTimeout(() => {
+      try {
+        promptInput.scrollIntoView({ block: "nearest" });
+      } catch {}
+    }, 120);
+  });
 
   promptInput?.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -1012,10 +1441,10 @@ export function initAI(ctx) {
       if (promptInput) {
         promptInput.placeholder =
           aiMode === "rewrite"
-            ? "Suruh AI tulis ulang seluruh file ini..."
+            ? "Suruh AI tulis ulang file ini (tampil di preview diff dulu)..."
             : aiMode === "chat"
             ? "Tanya AI soal kode di file ini (tidak mengubah file)..."
-            : "Suruh AI ketik kode di kursor / ganti seleksi...";
+            : "Suruh AI edit/sisipkan kode di kursor atau seleksi...";
       }
       syncUiState();
     });
@@ -1027,8 +1456,12 @@ export function initAI(ctx) {
       applyPresetToModal(btn.dataset.aiPreset);
     });
   });
-  document.getElementById("btn-close-ai-cfg")?.addEventListener("click", () => ctx.closeModal("ai-config-modal"));
-  document.getElementById("btn-cancel-ai-cfg")?.addEventListener("click", () => ctx.closeModal("ai-config-modal"));
+  document
+    .getElementById("btn-close-ai-cfg")
+    ?.addEventListener("click", () => ctx.closeModal("ai-config-modal"));
+  document
+    .getElementById("btn-cancel-ai-cfg")
+    ?.addEventListener("click", () => ctx.closeModal("ai-config-modal"));
   cfgTestBtn?.addEventListener("click", () => testAiConnection());
   document.getElementById("btn-save-ai-cfg")?.addEventListener("click", () => {
     const activePresetBtn = document.querySelector("[data-ai-preset].active");
@@ -1037,6 +1470,7 @@ export function initAI(ctx) {
       baseUrl: cfgBaseUrl.value.trim(),
       apiKey: cfgApiKey.value.trim(),
       model: cfgModel.value.trim(),
+      maxTokens: cfgMaxTokens ? Number(cfgMaxTokens.value) || 0 : 0,
     };
     saveAiConfig(aiConfig);
     ctx.closeModal("ai-config-modal");

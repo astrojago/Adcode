@@ -266,6 +266,8 @@ async function copyText(text, label = "Disalin ke clipboard") {
 function syncViewportHeight() {
   const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
   document.documentElement.style.setProperty("--app-h", `${Math.round(h)}px`);
+  const isKbdOpen = !!(window.visualViewport && window.visualViewport.height < window.innerHeight * 0.78);
+  document.documentElement.classList.toggle("kbd-open", isKbdOpen);
 }
 
 function saveSettings() {

@@ -105,11 +105,12 @@
             <div class="ai-modes">
               <button data-ai-mode="insert" class="ai-mode-pill active" title="Sisipkan di kursor / ganti teks terseleksi">Sisipkan</button>
               <button data-ai-mode="rewrite" class="ai-mode-pill" title="Tulis ulang seluruh isi file">Tulis Ulang</button>
-              <button data-ai-mode="chat" class="ai-mode-pill" title="Tanya AI di panel Output tanpa ubah file">Chat</button>
+              <button data-ai-mode="chat" class="ai-mode-pill" title="Mode Ask: tanya AI di panel Output tanpa mengubah file">Ask</button>
             </div>
             <div class="ai-bar-actions">
               <button id="ai-model-pill" class="ai-model-pill" title="Klik untuk ganti model / API key">Atur API</button>
               <button id="btn-ai-revert" class="mini-btn danger-txt hidden" title="Batalkan tulisan AI terakhir">Revert</button>
+              <button id="btn-ai-history" class="mini-btn" title="Riwayat AI per workspace">Riwayat</button>
               <button id="btn-ai-config" class="mini-btn" title="Pengaturan API Key">Config</button>
               <button id="btn-ai-close" class="icon-btn sm" aria-label="Tutup AI Bar">
                 <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -127,7 +128,27 @@
             <button id="btn-ai-send" class="term-send-btn">Gas</button>
             <button id="btn-ai-stop" class="btn-danger ai-stop-btn hidden">Stop</button>
           </div>
-          <div id="ai-status-text" class="ai-status-text">Siap — ketik perintah lalu tekan Gas agar AI mengetik langsung di editor.</div>
+          <div id="ai-status-text" class="ai-status-text">Siap — perubahan AI akan tampil di preview diff sebelum diterapkan.</div>
+          <div id="ai-review-box" class="ai-review-box hidden">
+            <div class="ai-review-head">
+              <div class="ai-review-meta">
+                <span id="ai-review-target" class="ai-review-target">file</span>
+                <span id="ai-diff-stats" class="ai-diff-stats"></span>
+              </div>
+              <div class="ai-review-actions">
+                <button id="btn-ai-discard" class="mini-btn danger-txt">Discard</button>
+                <button id="btn-ai-apply" class="mini-btn ai-apply-btn" disabled>Apply</button>
+              </div>
+            </div>
+            <div id="ai-diff-body" class="ai-diff-body"></div>
+          </div>
+          <div id="ai-history-box" class="ai-history-box hidden">
+            <div class="ai-history-head">
+              <span>Riwayat AI (Workspace ini)</span>
+              <button id="btn-ai-clear-history" class="mini-btn danger-txt" title="Hapus riwayat AI workspace ini">Hapus</button>
+            </div>
+            <div id="ai-history-list" class="ai-history-list"></div>
+          </div>
         </section>
 
         <main id="editor-container" class="editor-container">
@@ -612,6 +633,14 @@
             <input id="ai-cfg-apikey" type="password" placeholder="Tempel API key di sini..." autocomplete="off" />
             <label class="field-label">Model ID</label>
             <input id="ai-cfg-model" type="text" placeholder="gemini-3.8-flash" autocomplete="off" />
+            <label class="field-label">Batas Output Token (max_tokens)</label>
+            <select id="ai-cfg-max-tokens">
+              <option value="0">Default Provider (Otomatis)</option>
+              <option value="1024">1024 token (Cepat / Ringkas)</option>
+              <option value="2048">2048 token (Seimbang)</option>
+              <option value="4096">4096 token (File Sedang)</option>
+              <option value="8192">8192 token (File Panjang)</option>
+            </select>
             <div id="ai-cfg-status" class="target-preview">API key disimpan lokal di perangkat (tidak ikut ter-push ke GitHub).</div>
           </div>
           <div class="modal-footer row-btns">
