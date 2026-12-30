@@ -249,6 +249,9 @@
       <!-- Status Bar -->
       <footer class="statusbar">
         <div class="status-left">
+          <button id="btn-branch-toggle" class="status-item status-branch" title="Source Control (Git)">
+            <span id="status-branch">⎇ main</span>
+          </button>
           <button id="btn-problems-toggle" class="status-item" title="Lihat Problems">
             <span id="status-err-count">✕ 0</span>
           </button>
@@ -256,9 +259,11 @@
           <button id="btn-output-toggle" class="status-item" title="Buka Output Log">Output</button>
         </div>
         <div class="status-right">
-          <button id="btn-goto-line" class="status-item" title="Go to Line">
+          <button id="btn-goto-line" class="status-item" title="Go to Line (Ctrl+G)">
             <span id="status-cursor">Ready</span>
           </button>
+          <button id="btn-indent-toggle" class="status-item status-desktop-only" title="Ubah Ukuran Spasi">Spaces: 2</button>
+          <span class="status-label status-desktop-only">UTF-8</span>
           <button id="btn-wrap-toggle" class="status-item" title="Toggle Word Wrap">Wrap</button>
           <span id="status-lang" class="status-label">AdCode</span>
         </div>
@@ -510,8 +515,10 @@
             <div class="setting-row">
               <span>Tema</span>
               <select id="set-theme">
-                <option value="dark">Dark Modern</option>
-                <option value="light">Light Modern</option>
+                <option value="dark">VS Code Dark Modern</option>
+                <option value="dracula">Dracula</option>
+                <option value="monokai">Monokai</option>
+                <option value="light">VS Code Light Modern</option>
               </select>
             </div>
             <div class="setting-row">
@@ -632,7 +639,7 @@
             <label class="field-label">API Key</label>
             <input id="ai-cfg-apikey" type="password" placeholder="Tempel API key di sini..." autocomplete="off" />
             <label class="field-label">Model ID</label>
-            <input id="ai-cfg-model" type="text" placeholder="gemini-3.8-flash" autocomplete="off" />
+            <input id="ai-cfg-model" type="text" placeholder="gemini-4-hydrogen" autocomplete="off" />
             <label class="field-label">Batas Output Token (max_tokens)</label>
             <select id="ai-cfg-max-tokens">
               <option value="0">Default Provider (Otomatis)</option>
@@ -640,6 +647,13 @@
               <option value="2048">2048 token (Seimbang)</option>
               <option value="4096">4096 token (File Sedang)</option>
               <option value="8192">8192 token (File Panjang)</option>
+            </select>
+            <label class="field-label">Thinking / Reasoning Effort (Gemini 4 / Model Reasoning)</label>
+            <select id="ai-cfg-reasoning">
+              <option value="medium" selected>Medium (Default — Seimbang & Cerdas)</option>
+              <option value="low">Low (Paling Cepat)</option>
+              <option value="high">High (Penalaran Mendalam, Lebih Lambat)</option>
+              <option value="">Default Provider (Jangan Kirim Parameter)</option>
             </select>
             <div id="ai-cfg-status" class="target-preview">API key disimpan lokal di perangkat (tidak ikut ter-push ke GitHub).</div>
           </div>

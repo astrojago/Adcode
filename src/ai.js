@@ -2,17 +2,18 @@ const AI_CFG_KEY = "adcode_ai_cfg";
 const AI_HIST_PREFIX = "adcode_ai_hist_";
 const MAX_HISTORY_ITEMS = 25;
 
-const CONNECT_TIMEOUT_MS = 20_000;
-const IDLE_CHUNK_TIMEOUT_MS = 30_000;
+const CONNECT_TIMEOUT_MS = 45_000;
+const IDLE_CHUNK_TIMEOUT_MS = 45_000;
 const TOTAL_TIMEOUT_MS = 120_000;
 const SLOW_WARNING_SECS = 8;
 
 export const AI_PRESETS = {
   gemini: {
-    label: "Gemini (Gratis & Cepat)",
+    label: "Gemini 4 Hydrogen (Gratis & Cepat)",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    model: "gemini-3.8-flash",
-    hint: "Ambil API key gratis (tanpa kartu kredit) di aistudio.google.com — respons cepat & lancar.",
+    model: "gemini-4-hydrogen",
+    reasoningEffort: "medium",
+    hint: "Ambil API key gratis di aistudio.google.com. Default Thinking 'medium' (seimbang & cerdas).",
   },
   groq: {
     label: "Groq (Gratis & Paling Cepat)",
@@ -40,12 +41,18 @@ const defaultAiConfig = {
   apiKey: "",
   model: AI_PRESETS.gemini.model,
   maxTokens: 0, // 0 = provider default
+  reasoningEffort: "medium", // "" | "low" | "medium" | "high"
 };
 
 function loadAiConfig() {
   try {
     const saved = JSON.parse(localStorage.getItem(AI_CFG_KEY) || "{}");
-    return { ...defaultAiConfig, ...saved, maxTokens: Number(saved.maxTokens) || 0 };
+    return {
+      ...defaultAiConfig,
+      ...saved,
+      maxTokens: Number(saved.maxTokens) || 0,
+      reasoningEffort: typeof saved.reasoningEffort === "string" ? saved.reasoningEffort : defaultAiConfig.reasoningEffort,
+    };
   } catch {
     return { ...defaultAiConfig };
   }
@@ -451,6 +458,7 @@ export function initAI(ctx) {
   const cfgApiKey = document.getElementById("ai-cfg-apikey");
   const cfgModel = document.getElementById("ai-cfg-model");
   const cfgMaxTokens = document.getElementById("ai-cfg-max-tokens");
+  const cfgReasoning = document.getElementById("ai-cfg-reasoning");
   const cfgHint = document.getElementById("ai-cfg-hint");
   const cfgStatus = document.getElementById("ai-cfg-status");
   const cfgTestBtn = document.getElementById("btn-test-ai-cfg");
@@ -658,6 +666,7 @@ export function initAI(ctx) {
     if (presetKey !== "custom") {
       cfgBaseUrl.value = p.baseUrl;
       cfgModel.value = p.model;
+      if (cfgReasoning) cfgReasoning.value = p.reasoningEffort || "";
     }
     if (cfgHint) cfgHint.textContent = p.hint;
   }
@@ -667,6 +676,7 @@ export function initAI(ctx) {
     cfgApiKey.value = aiConfig.apiKey || "";
     cfgModel.value = aiConfig.model || "";
     if (cfgMaxTokens) cfgMaxTokens.value = String(aiConfig.maxTokens || 0);
+    if (cfgReasoning) cfgReasoning.value = aiConfig.reasoningEffort || "";
     const presetKey = AI_PRESETS[aiConfig.preset] ? aiConfig.preset : "custom";
     cfgPresetBtns.forEach((b) =>
       b.classList.toggle("active", b.dataset.aiPreset === presetKey)
@@ -803,10 +813,13 @@ export function initAI(ctx) {
     if (Number(cfg.maxTokens) > 0) {
       bodyObj.max_tokens = Number(cfg.maxTokens);
     }
+    if (cfg.reasoningEffort) {
+      bodyObj.reasoning_effort = cfg.reasoningEffort;
+    }
 
     let timeoutReason = "";
     const connectTimer = setTimeout(() => {
-      timeoutReason = "Timeout koneksi (server AI tidak merespons dalam 20 detik)";
+      timeoutReason = `Timeout koneksi (server AI tidak merespons dalam ${Math.round(CONNECT_TIMEOUT_MS / 1000)} detik)`;
       abortCtrl.abort("connect_timeout");
     }, CONNECT_TIMEOUT_MS);
 
@@ -819,7 +832,7 @@ export function initAI(ctx) {
     const resetIdleTimer = () => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
-        timeoutReason = "Stream terhenti (tidak ada data baru selama 30 detik)";
+        timeoutReason = `Stream terhenti (tidak ada data baru selama ${Math.round(IDLE_CHUNK_TIMEOUT_MS / 1000)} detik)`;
         abortCtrl.abort("idle_timeout");
       }, IDLE_CHUNK_TIMEOUT_MS);
     };
@@ -1351,6 +1364,7 @@ export function initAI(ctx) {
       apiKey: cfgApiKey.value.trim(),
       model: cfgModel.value.trim(),
       maxTokens: cfgMaxTokens ? Number(cfgMaxTokens.value) || 0 : 0,
+      reasoningEffort: cfgReasoning ? cfgReasoning.value : "",
     };
     if (!tempCfg.baseUrl || !tempCfg.apiKey || !tempCfg.model) {
       if (cfgStatus)
@@ -1471,6 +1485,7 @@ export function initAI(ctx) {
       apiKey: cfgApiKey.value.trim(),
       model: cfgModel.value.trim(),
       maxTokens: cfgMaxTokens ? Number(cfgMaxTokens.value) || 0 : 0,
+      reasoningEffort: cfgReasoning ? cfgReasoning.value : "",
     };
     saveAiConfig(aiConfig);
     ctx.closeModal("ai-config-modal");

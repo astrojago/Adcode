@@ -2227,3 +2227,118 @@ html.kbd-open .ai-history-list {
   text-overflow: ellipsis;
   margin-top: 1px;
 }
+
+
+/* === VS Code Themes (Dracula & Monokai) & IDE Polish === */
+[data-theme="dracula"] {
+  --bg: #282a36;
+  --side: #21222c;
+  --elev: #2d303e;
+  --hover: #383a59;
+  --active-row: #44475a;
+  --border: #343746;
+  --border-strong: #44475a;
+  --text: #f8f8f2;
+  --text-strong: #ffffff;
+  --muted: #6272a4;
+  --accent: #bd93f9;
+  --accent-text: #bd93f9;
+  --danger: #ff5555;
+  --danger-bg: rgba(255, 85, 85, 0.16);
+  --warn: #f1fa8c;
+  --warn-bg: rgba(241, 250, 140, 0.14);
+  --ok: #50fa7b;
+  --git-m: #ffb86c;
+  --git-u: #50fa7b;
+}
+
+[data-theme="monokai"] {
+  --bg: #272822;
+  --side: #1e1f1c;
+  --elev: #2f302a;
+  --hover: #3e3d32;
+  --active-row: #49483e;
+  --border: #3b3a32;
+  --border-strong: #49483e;
+  --text: #f8f8f2;
+  --text-strong: #ffffff;
+  --muted: #75715e;
+  --accent: #a6e22e;
+  --accent-text: #a6e22e;
+  --danger: #f92672;
+  --danger-bg: rgba(249, 38, 114, 0.16);
+  --warn: #e6db74;
+  --warn-bg: rgba(230, 219, 116, 0.14);
+  --ok: #a6e22e;
+  --git-m: #fd971f;
+  --git-u: #a6e22e;
+}
+
+[data-theme="dracula"] .statusbar,
+[data-theme="monokai"] .statusbar {
+  color: #181818;
+  font-weight: 600;
+}
+
+[data-theme="dracula"] .status-item,
+[data-theme="monokai"] .status-item,
+[data-theme="dracula"] .status-label,
+[data-theme="monokai"] .status-label {
+  color: #181818;
+}
+
+.tab.active {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.file-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  font-family: "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+  margin-right: 5px;
+}
+
+.tab-badge {
+  min-width: 18px;
+  font-size: 9px;
+  margin-right: 5px;
+}
+
+.palette-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.palette-row.palette-selected {
+  background: var(--active-row);
+  color: var(--text-strong);
+}
+
+.kbd-pill {
+  font-family: "JetBrains Mono", Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--side);
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.status-branch {
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .status-desktop-only {
+    display: none !important;
+  }
+}

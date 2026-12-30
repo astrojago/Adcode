@@ -11,11 +11,13 @@ import {
   cursorCharRight,
   toggleComment,
   copyLineDown,
+  moveLineUp,
+  moveLineDown,
   indentMore,
   indentLess,
   selectAll,
 } from "@codemirror/commands";
-import { openSearchPanel, closeSearchPanel } from "@codemirror/search";
+import { openSearchPanel, closeSearchPanel, selectNextOccurrence } from "@codemirror/search";
 import { oneDark } from "@codemirror/theme-one-dark";
 
 import { rust } from "@codemirror/lang-rust";
@@ -285,6 +287,8 @@ function applySettingsToUI() {
   document.getElementById("set-lint").checked = !!settings.lint;
   document.getElementById("set-strict-lint").checked = !!settings.strictLint;
   document.getElementById("btn-wrap-toggle").textContent = settings.wordWrap ? "Wrap: On" : "Wrap";
+  const indentBtn = document.getElementById("btn-indent-toggle");
+  if (indentBtn) indentBtn.textContent = `Spaces: ${settings.tabSize}`;
 }
 
 function makeSyntaxLinter(filePath, filename) {
@@ -308,7 +312,47 @@ function getTabSizeExt() {
 }
 
 function getThemeExt() {
-  return settings.theme === "dark" ? oneDark : [];
+  return settings.theme === "light" ? [] : oneDark;
+}
+
+function getFileBadge(filename) {
+  const ext = (String(filename || "").split(".").pop() || "").toLowerCase();
+  const map = {
+    js: { text: "JS", color: "#f1e05a" },
+    mjs: { text: "JS", color: "#f1e05a" },
+    cjs: { text: "JS", color: "#f1e05a" },
+    jsx: { text: "JSX", color: "#61dafb" },
+    ts: { text: "TS", color: "#3178c6" },
+    tsx: { text: "TSX", color: "#3178c6" },
+    py: { text: "PY", color: "#3572a5" },
+    rs: { text: "RS", color: "#dea584" },
+    html: { text: "<>", color: "#e34c26" },
+    htm: { text: "<>", color: "#e34c26" },
+    css: { text: "#", color: "#563d7c" },
+    scss: { text: "#", color: "#c6538c" },
+    json: { text: "{}", color: "#cbcb41" },
+    md: { text: "MD", color: "#519aba" },
+    sh: { text: "$_", color: "#89e051" },
+    bash: { text: "$_", color: "#89e051" },
+    c: { text: "C", color: "#555555" },
+    cpp: { text: "C+", color: "#f34b7d" },
+    h: { text: "H", color: "#a074c4" },
+    java: { text: "JV", color: "#b07219" },
+    kt: { text: "KT", color: "#a97bff" },
+    go: { text: "GO", color: "#00add8" },
+    php: { text: "PHP", color: "#4f5d95" },
+    sql: { text: "DB", color: "#e38c00" },
+    xml: { text: "XM", color: "#e37933" },
+    yaml: { text: "YM", color: "#cb171e" },
+    yml: { text: "YM", color: "#cb171e" },
+    toml: { text: "TM", color: "#9c4221" },
+    png: { text: "IMG", color: "#a074c4" },
+    jpg: { text: "IMG", color: "#a074c4" },
+    jpeg: { text: "IMG", color: "#a074c4" },
+    svg: { text: "SVG", color: "#ffb13b" },
+    webp: { text: "IMG", color: "#a074c4" },
+  };
+  return map[ext] || { text: ext ? ext.slice(0, 3).toUpperCase() : "TXT", color: "#8b949e" };
 }
 
 function getWrapExt() {
@@ -528,9 +572,16 @@ function updateSaveButton() {
 }
 
 function updateCursorStatus(state) {
-  const pos = state.selection.main.head;
-  const line = state.doc.lineAt(pos);
-  document.getElementById("status-cursor").textContent = `Ln ${line.number}, Col ${pos - line.from + 1}`;
+  const ranges = state.selection.ranges;
+  const main = state.selection.main;
+  const line = state.doc.lineAt(main.head);
+  let txt = `Ln ${line.number}, Col ${main.head - line.from + 1}`;
+  if (ranges.length > 1) {
+    txt += ` (${ranges.length} cursors)`;
+  } else if (!main.empty) {
+    txt += ` (${Math.abs(main.to - main.from)} sel)`;
+  }
+  document.getElementById("status-cursor").textContent = txt;
 }
 
 function syncStatusPanelHighlights() {
@@ -1249,6 +1300,11 @@ function makeEditorState(content, filename, filePath = "") {
             return true;
           },
         },
+        { key: "Mod-d", run: selectNextOccurrence },
+        { key: "Alt-ArrowUp", run: moveLineUp },
+        { key: "Alt-ArrowDown", run: moveLineDown },
+        { key: "Shift-Alt-ArrowDown", run: copyLineDown },
+        { key: "Mod-/", run: toggleComment },
       ]),
       langComp.of(lang.ext),
       themeComp.of(getThemeExt()),
@@ -1555,7 +1611,8 @@ function renderTreeNode(node, container, depth) {
     const gitHtml = gitSt
       ? `<span class="git-badge-inline ${gitSt}"${errs > 0 ? ' style="margin-left:2px"' : ""}>${gitSt}</span>`
       : "";
-    main.innerHTML = `<span class="lang-dot" style="background:${lang.color}"></span><span class="tree-label">${esc(
+    const badge = getFileBadge(f.name);
+    main.innerHTML = `<span class="file-badge" style="color:${badge.color}">${esc(badge.text)}</span><span class="tree-label">${esc(
       f.name
     )}</span>${errHtml}${gitHtml}`;
     main.addEventListener("click", async () => {
@@ -1597,6 +1654,13 @@ function renderTabs() {
     el.className =
       "tab" + (path === activePath ? " active" : "") + (errCount > 0 ? " has-error" : "");
     el.addEventListener("click", () => switchTab(path));
+
+    const badge = getFileBadge(tab.name);
+    const icon = document.createElement("span");
+    icon.className = "file-badge tab-badge";
+    icon.style.color = badge.color;
+    icon.textContent = badge.text;
+    el.appendChild(icon);
 
     const label = document.createElement("span");
     label.className = "tab-label";
@@ -2279,9 +2343,10 @@ function openNewProjectModal() {
 
 /* Command Palette */
 const commands = [
-  { label: "AI Coding Assistant (Live)", action: () => aiController && aiController.toggleAiBar(true) },
+  { label: "AI Coding Assistant (Live)", kbd: "Ctrl+I", action: () => aiController && aiController.toggleAiBar(true) },
   { label: "AI API Key & Model Config", action: () => aiController && aiController.openAiConfigModal() },
-  { label: "Open Terminal", action: () => openBottomPanel("terminal") },
+  { label: "Toggle Explorer Sidebar", kbd: "Ctrl+B", action: () => toggleDrawer() },
+  { label: "Open Terminal", kbd: "Ctrl+`", action: () => openBottomPanel("terminal") },
   { label: "Open Output Log", action: () => openBottomPanel("log") },
   { label: "Open Problems Panel", action: () => openBottomPanel("problems") },
   { label: "Run Active File", action: () => runActiveFile() },
@@ -2292,17 +2357,21 @@ const commands = [
   { label: "Import ZIP Project", action: () => openFolderBrowser("pick_zip") },
   { label: "New Project Folder", action: () => openNewProjectModal() },
   { label: "Open Folder", action: () => openFolderBrowser("open") },
-  { label: "Quick Open File", action: () => workspaceRoot && document.getElementById("btn-quick-open").click() },
+  { label: "Quick Open File", kbd: "Ctrl+P", action: () => workspaceRoot && document.getElementById("btn-quick-open").click() },
   { label: "New File", action: () => workspaceRoot && openCreateFileModal(selectedDir || workspaceRoot) },
   { label: "New Folder", action: () => workspaceRoot && openCreateDirModal(selectedDir || workspaceRoot) },
-  { label: "Save File", action: () => saveActiveFile(false) },
-  { label: "Search in Folder", action: () => openSearchModal("") },
-  { label: "Find & Replace in File", action: () => activePath && openSearchPanel(editorView) },
+  { label: "Save File", kbd: "Ctrl+S", action: () => saveActiveFile(false) },
+  { label: "Close Active Tab", kbd: "Ctrl+W", action: () => activePath && closeTab(activePath) },
+  { label: "Search in Folder", kbd: "Ctrl+Shift+F", action: () => openSearchModal("") },
+  { label: "Find & Replace in File", kbd: "Ctrl+F", action: () => activePath && openSearchPanel(editorView) },
   { label: "Close Find Panel", action: () => editorView && closeSearchPanel(editorView) },
-  { label: "Go to Line", action: () => openGoToLineModal() },
-  { label: "Toggle Comment Line", action: () => activePath && toggleComment(editorView) },
-  { label: "Duplicate Line", action: () => activePath && copyLineDown(editorView) },
-  { label: "Select All", action: () => activePath && selectAll(editorView) },
+  { label: "Go to Line", kbd: "Ctrl+G", action: () => openGoToLineModal() },
+  { label: "Select Next Occurrence (Multi-Cursor)", kbd: "Ctrl+D", action: () => activePath && selectNextOccurrence(editorView) },
+  { label: "Move Line Up", kbd: "Alt+↑", action: () => activePath && moveLineUp(editorView) },
+  { label: "Move Line Down", kbd: "Alt+↓", action: () => activePath && moveLineDown(editorView) },
+  { label: "Toggle Comment Line", kbd: "Ctrl+/", action: () => activePath && toggleComment(editorView) },
+  { label: "Duplicate Line Down", kbd: "Shift+Alt+↓", action: () => activePath && copyLineDown(editorView) },
+  { label: "Select All", kbd: "Ctrl+A", action: () => activePath && selectAll(editorView) },
   { label: "Fold All", action: () => activePath && foldAll(editorView) },
   { label: "Unfold All", action: () => activePath && unfoldAll(editorView) },
   {
@@ -2313,27 +2382,46 @@ const commands = [
       reconfigureEditorSettings();
     },
   },
+  {
+    label: "Toggle Indent Size (2 / 4 Spaces)",
+    action: () => {
+      settings.tabSize = settings.tabSize === 2 ? 4 : 2;
+      saveSettings();
+      reconfigureEditorSettings();
+      showToast(`Indentasi: ${settings.tabSize} spasi`);
+    },
+  },
   { label: "Preview HTML", action: () => activePath && openHtmlPreview() },
   { label: "Editor Settings", action: () => openModal("settings-modal") },
   { label: "Back to Welcome", action: () => showWelcomeView() },
 ];
 
+let paletteActiveIdx = 0;
+
 function renderPalette(filter = "") {
   const list = document.getElementById("palette-list");
   list.innerHTML = "";
+  paletteActiveIdx = 0;
   const q = filter.toLowerCase();
-  commands
-    .filter((c) => c.label.toLowerCase().includes(q))
-    .forEach((cmd) => {
-      const item = document.createElement("div");
-      item.className = "modal-item";
-      item.textContent = cmd.label;
-      item.onclick = () => {
-        closeModal("palette-modal");
-        cmd.action();
-      };
-      list.appendChild(item);
-    });
+  const matched = commands.filter((c) => c.label.toLowerCase().includes(q));
+  matched.forEach((cmd, idx) => {
+    const item = document.createElement("div");
+    item.className = "modal-item palette-row" + (idx === 0 ? " palette-selected" : "");
+    const lbl = document.createElement("span");
+    lbl.textContent = cmd.label;
+    item.appendChild(lbl);
+    if (cmd.kbd) {
+      const k = document.createElement("kbd");
+      k.className = "kbd-pill";
+      k.textContent = cmd.kbd;
+      item.appendChild(k);
+    }
+    item.onclick = () => {
+      closeModal("palette-modal");
+      cmd.action();
+    };
+    list.appendChild(item);
+  });
 }
 
 function setupAccessoryBar() {
@@ -2404,10 +2492,26 @@ function bindEvents() {
     } else if (k === "i" && !e.shiftKey) {
       e.preventDefault();
       aiController && aiController.toggleAiBar();
+    } else if (k === "g" && !e.shiftKey) {
+      e.preventDefault();
+      openGoToLineModal();
     } else if (e.key === "`") {
       e.preventDefault();
       toggleBottomPanelTab("terminal");
     }
+  });
+
+  // Status bar VS Code quick actions
+  document.getElementById("btn-branch-toggle")?.addEventListener("click", () => {
+    if (!workspaceRoot) return showToast("Buka folder dulu");
+    setDrawerTab("git");
+    toggleDrawer(true);
+  });
+  document.getElementById("btn-indent-toggle")?.addEventListener("click", () => {
+    settings.tabSize = settings.tabSize === 2 ? 4 : 2;
+    saveSettings();
+    reconfigureEditorSettings();
+    showToast(`Indentasi: ${settings.tabSize} spasi`);
   });
 
   // Topbar
@@ -2659,7 +2763,28 @@ function bindEvents() {
 
   document.getElementById("btn-close-palette").onclick = () => closeModal("palette-modal");
   document.getElementById("btn-done-palette").onclick = () => closeModal("palette-modal");
-  document.getElementById("palette-input").addEventListener("input", (e) => renderPalette(e.target.value));
+  const palInp = document.getElementById("palette-input");
+  palInp.addEventListener("input", (e) => renderPalette(e.target.value));
+  palInp.addEventListener("keydown", (e) => {
+    const items = document.querySelectorAll("#palette-list .palette-row");
+    if (!items.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[paletteActiveIdx]?.classList.remove("palette-selected");
+      paletteActiveIdx = (paletteActiveIdx + 1) % items.length;
+      items[paletteActiveIdx]?.classList.add("palette-selected");
+      items[paletteActiveIdx]?.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[paletteActiveIdx]?.classList.remove("palette-selected");
+      paletteActiveIdx = (paletteActiveIdx - 1 + items.length) % items.length;
+      items[paletteActiveIdx]?.classList.add("palette-selected");
+      items[paletteActiveIdx]?.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      items[paletteActiveIdx]?.click();
+    }
+  });
 
   // New project modal
   document.getElementById("btn-close-project").onclick = () => closeModal("project-modal");
