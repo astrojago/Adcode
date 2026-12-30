@@ -1687,6 +1687,7 @@ function switchTab(path) {
 
   document.getElementById("empty-editor").classList.add("hidden");
   editorView.setState(tab.state);
+  if (aiController) aiController.syncUiState();
   editorView.dispatch({
     effects: [
       themeComp.reconfigure(getThemeExt()),
